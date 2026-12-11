@@ -1,11 +1,9 @@
-# Every test that runs on CPU, after each merge into v2 (plan 4.1, #131). GitHub runs scheduled
-# workflows only from the default branch (main, which carries v1), so the daily full run is
-# triggered by the PM's daily 22:00 (UTC+8) integration merge instead of a cron schedule.
+# Full CPU suite on each push to an active research branch.
 name: full
 
 on:
   push:
-    branches: [v2]
+    branches: [v2, v3]
   workflow_dispatch:
 
 concurrency:

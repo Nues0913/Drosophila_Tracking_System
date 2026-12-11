@@ -1,0 +1,69 @@
+# No formal results may be produced with status=draft. All rates are fractions.
+spec_version: v3
+revision: 1
+status: draft
+deadline: "2026-12-23T11:59:00+08:00"
+parent: configs/v2/evaluation_protocol.yaml
+parent_sha256: 1b487492b6d91b259e6b2b528535ccd3299a5e74d4654e2ae89387aeef319aed
+# Inherit scenario configs, sensors, motion, world audits, success rule, E1 and A3 from parent.
+variants: [VO3, V3, O3, RW3, ER3, GRU3]
+references: [VO2, VO-late]
+train_seeds: [1, 2, 3, 4, 5]
+reference_v1: {1: 1, 2: 2, 3: 3, 4: 4, 5: 0}
+episode_seeds:
+  # base + 100000 * backbone seed + offset. Same episodes within a paired cell.
+  stride: 100000
+  explore: 1410000000
+  development: 1420000000
+  selection: 1430000000
+  audit: 1440000000
+  formal: 1450000000
+episodes_per_cell: 100
+selection_episodes_per_cell: 40
+worlds: [v1compat, wind]
+motions: [curved, wander]
+scenarios: [normal, occlusion, noise, conflict]
+noise_scale: 0.75
+sensitivity: [0.5, 1.0]
+episode_seconds: 60
+dt_s: 0.05
+occlusion_s: [8, 38]
+success_rule: {distance_m: 2.0, bearing_deg: 45.0, fraction: 0.8, collision_invalidates: true}
+gates:
+  collision:
+    world: wind
+    scenario: occlusion
+    min_collision_reduction: 0.15
+    min_success_gain: 0.10
+    forbid_motion_regression: true
+    normal_max_success_drop: 0.02
+    non_occlusion_max_collision_increase: 0.02
+  G-A: {min_curved_normal_each_world: 0.80}
+  G-B: {min_gain: 0.10}
+  G-C: {min_control_normal: 0.30, margin: -0.05, require_all_controls: true}
+  G-D: {min_gain: 0.10}
+  G-E: {min_throughput_ratio: 1.0, require_ci: true}
+  E1: {max_onset_error_m: 0.01, wind_rotation_deg: 90}
+  A3: {min_positive_slopes: 4, clamp_m_s: 0.20}
+statistics:
+  unit: training_seed
+  test: paired_t_one_sided
+  alpha: 0.05
+  correction: holm
+  degenerate: exact_sign_flip
+  bootstrap_resamples: 10000
+  confidence: 0.95
+  families:
+    collision: [collision_reduction, success_gain]
+    primary: [G-B, G-C_RW, G-C_ER, G-C_GRU, G-D]
+    attribution: [odor_swap, wind_rotate]
+    speed: [speed_clamp]
+deployment:
+  worlds: [v1compat, wind]
+  episodes_per_actor_world: 24
+  actors: [VO3, V3]
+  frequency_hz: 20
+  latency_p95_strict_max_ms: 50
+  watchdog_s: 0.2
+# Freeze only after the development cycle and resource measurements.
+pending: [selected_architecture, training_budget, exact_source, hardware, transfer_parity]

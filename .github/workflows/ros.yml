@@ -3,14 +3,17 @@
 name: ros
 
 on:
+  push:
+    branches: [v3]
   pull_request:
-    branches: [v2, main]
+    branches: [v2, v3, main]
     paths:
       - "ros2_ws/**"
       - "docker/**"
       - "compose*.yaml"
       - "python/flytrack_core/**"
       - "python/flytrack_v2/**"
+      - "python/flytrack_v3/**"
       - "pyproject.toml"
       - ".github/workflows/ros.yml"
   workflow_dispatch:

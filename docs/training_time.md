@@ -10,7 +10,7 @@
 - 牆鐘取自 `execution_plan.json` 的開始與完成時間，包含審計、各階段後的 dn_health 與 G4 gate。兩台都一次跑完，沒有中斷或續跑。
 - 4060 各階段（含 gate）的平均耗時，依 #80 的交付留言：pretrain_vision 15.5 分鐘（2.4–32.6）、pretrain_odor 36.4 分鐘（2.0–100.5）、BC 42.9 分鐘（13.5–81.6）。4070 每條鏈的秒數見 #81 的交付留言。
 - 下表的外推是「訓練加上主要 2D 評估的串行等效」，而實測只有訓練、而且是兩個工作並行，所以兩者不能直接相除。2D 評估另列在下一節。
-- 原始資料在 release `formal-v1` 的兩個訓練包，見 [status.md](status.md) 的 2026-10-29 一節。
+- 原始資料在 release `formal-v1` 的兩個訓練包，見 [status.md](https://github.com/Nues0913/Drosophila_Tracking_System/blob/team-archive-2026-11-28/docs/status.md) 的 2026-10-29 一節。
 
 ## 2026-10-31 2D 正式評估實測（main `35432c3`，30 個 actor × 四情境 × 100 回合）
 
@@ -53,9 +53,9 @@
 
 以下保留舊圖與含 PPO 的舊鏈估計；其中的 265 工作小時、縮短 PPO 等選項不適用目前 BC-only 正式鏈。
 
-> **2026-10-19 更新**：兩台 GPU 主機的同版本基準見 [#21](https://github.com/Nues0913/Drosophila_Tracking_System/issues/21) 與 [status.md](status.md#速度2026-10-1821)。調整 Windows 電源模式和 HAGS 之後，RTX 4060 的 PPO 單程序從 103 升到 239 步／秒，雙程序合計 351；RTX 4070 是 307／337。兩台分攤時，2M 步的 PPO 矩陣每台約 1.5～2 天。下方的 104 步／秒和「265 工作小時」是 2026-10-16 的舊數字，只保留作歷史紀錄。縮短方案（選項 3「PPO 降到 500k」）要等 [#35](https://github.com/Nues0913/Drosophila_Tracking_System/issues/35) 證明 PPO 能改善 BC 才能決定，見 [#10](https://github.com/Nues0913/Drosophila_Tracking_System/issues/10)。選項 2 已改成兩台主機分攤；選項 4「種子降到 3 個」不採用。
+> **2026-10-19 更新**：兩台 GPU 主機的同版本基準見 [#21](https://github.com/Nues0913/Drosophila_Tracking_System/issues/21) 與 [status.md](https://github.com/Nues0913/Drosophila_Tracking_System/blob/team-archive-2026-11-28/docs/status.md#速度2026-10-1821)。調整 Windows 電源模式和 HAGS 之後，RTX 4060 的 PPO 單程序從 103 升到 239 步／秒，雙程序合計 351；RTX 4070 是 307／337。兩台分攤時，2M 步的 PPO 矩陣每台約 1.5～2 天。下方的 104 步／秒和「265 工作小時」是 2026-10-16 的舊數字，只保留作歷史紀錄。縮短方案（選項 3「PPO 降到 500k」）要等 [#35](https://github.com/Nues0913/Drosophila_Tracking_System/issues/35) 證明 PPO 能改善 BC 才能決定，見 [#10](https://github.com/Nues0913/Drosophila_Tracking_System/issues/10)。選項 2 已改成兩台主機分攤；選項 4「種子降到 3 個」不採用。
 
-硬體：RTX 4060 Laptop 8 GB、Ryzen 7 7735HS（16 執行緒）、16 GB RAM（WSL 配置 12 GB＋4 GB swap）。加速的程式在 commit `8496452`，細節見 [status.md](status.md) 與 [gpu_hosts.md](gpu_hosts.md)。
+硬體：RTX 4060 Laptop 8 GB、Ryzen 7 7735HS（16 執行緒）、16 GB RAM（WSL 配置 12 GB＋4 GB swap）。加速的程式在 commit `8496452`，細節見 [status.md](https://github.com/Nues0913/Drosophila_Tracking_System/blob/team-archive-2026-11-28/docs/status.md) 與 [gpu_hosts.md](gpu_hosts.md)。
 
 ## 已完成的加速（實測）
 

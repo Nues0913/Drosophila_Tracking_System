@@ -1,6 +1,6 @@
 # 在其他主機跑訓練
 
-本文記錄v1 訓練環境與分工。v2 的正式矩陣請見[目前執行手冊](v2/train.md)。
+本文保留 V1 訓練環境與分工。V2 的正式矩陣請見[歷史訓練手冊](v2/train.md)。V3 使用[單人工作規範](../AGENT_TEAM_WORKFLOW.md)所列資源與流程。
 
 訓練只需要 ML 環境（Python 3.12 + PyTorch）。ROS／Gazebo 不用在訓練主機上。
 
@@ -8,7 +8,7 @@
 
 | 主機 | 適合 | 注意 |
 | --- | --- | --- |
-| 原生 Linux＋NVIDIA GPU | 最推薦 | 直接照 README「組員快速上手」 |
+| 原生 Linux＋NVIDIA GPU | 最推薦 | 直接照 README「V1 歷史重現說明」 |
 | Windows＋WSL2 | 只有 Windows 電腦的組員 | WSL2 支援 CUDA；驅動裝在 **Windows** 端，WSL 內不要裝 Linux 版 NVIDIA 驅動 |
 | Google Colab | 沒有合適 GPU 的組員 | session 會中斷；每階段要存到 Drive |
 
@@ -20,7 +20,7 @@ GPU 建議 8 GB 以上。3 GB 的 GTX 1050 已確認不夠（PPO 更新時 OOM�
 2. PowerShell（系統管理員）：`wsl --install -d Ubuntu-24.04`，完成後重開機並建立使用者。
 3. 進入 Ubuntu，確認 `nvidia-smi` 看得到 GPU。
 4. **把 repo clone 到 WSL 的 Linux 檔案系統**（例如 `~/flytrack`），不要放在 `/mnt/c/...`，否則 I/O 會非常慢。
-5. 接著照 README「組員快速上手」第 1 步以後操作。
+5. 接著照 README「V1 歷史重現說明」第 1 步以後操作。
 
 ### Windows／WSL2 的效能設定
 
@@ -59,7 +59,7 @@ bash runs/experiment_configs/run_all.sh --variants VO --seeds 0 --jobs 1
 
 規則：
 
-- 誰跑哪些「變體／種子」，以 PM 開的 GPU 執行 Issue 為準；同一組只有一位執行負責人（見 [AGENT_TEAM_WORKFLOW.md](../AGENT_TEAM_WORKFLOW.md#5-正式研究gpu-資源與跨主機交付)）。
+- 誰跑哪些「變體／種子」，以 PM 開的 GPU 執行 Issue 為準；同一組只有一位執行負責人（見 [AGENT_TEAM_WORKFLOW.md](https://github.com/Nues0913/Drosophila_Tracking_System/blob/team-archive-2026-11-28/AGENT_TEAM_WORKFLOW.md#5-正式研究gpu-資源與跨主機交付)）。
 - **不要修改** `configs/`、`python/` 後再跑正式實驗；要改就先提 PR，合併後所有人一起重跑，否則六變體不可比較。
 - 開跑前記下 `git rev-parse HEAD`；訓練產物的 `model_card.json` 也會記錄程式指紋。
 - 先跑 `pytest python/tests`，確認與其他人結果一致（2026-10-19 的 `main` 為 165 passed）。

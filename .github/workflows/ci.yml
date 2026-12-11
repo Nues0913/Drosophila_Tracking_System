@@ -1,11 +1,11 @@
-# Required checks for v2 pull requests (plan 4.1, #131): lint and test-fast.
+# Code checks for active research branches and pull requests.
 name: ci
 
 on:
   pull_request:
-    branches: [v2, main]
+    branches: [v2, v3, main]
   push:
-    branches: [v2]
+    branches: [v2, v3]
   workflow_dispatch:
 
 concurrency:

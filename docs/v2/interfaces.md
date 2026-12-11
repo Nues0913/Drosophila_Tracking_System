@@ -3,7 +3,7 @@
 > **M0 凍結**（計劃書 5.3）。之後要改，須有 PM 的 Decision，並經兩位 reviewer 審查。
 > - 程式：`python/flytrack_v2/` 的 `contracts.py`、`interfaces.py`、`artifacts.py`、`metrics.py`
 > - 測試：`python/tests/v2/`
-> - 計劃書：`docs/v2/大實驗計劃書.md`（#130）
+> - 計劃書：[封存版 V2 計劃書](https://github.com/Nues0913/Drosophila_Tracking_System/blob/team-archive-2026-11-28/docs/v2/大實驗計劃書.md)（#130）
 
 ## 1. 感測契約
 

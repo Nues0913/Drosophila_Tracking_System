@@ -1,11 +1,8 @@
-"""Load a v1 or v2 policy artifact for the ROS policy node (#140).
+"""Dispatch a deployment artifact by model card and preserve the runtime interface.
 
-The card's ``spec_version`` decides the loader: a schema 4 card (``spec_version: "v2"``) goes
-through ``flytrack_v2.model.load_policy``, the single v2 loading entry (docs/v2/interfaces.md
-section 7); a card without it goes through the v1 ``load_policy_artifact``. Both return a
-policy that ``PolicyRuntime`` drives the same way: ``initial_state(1, device)`` and
-``policy(obs, state) -> (action, next_state, activity)`` with a ``node_ids`` tensor matching
-``activity``.
+The V1 loader accepts cards without a spec version. V2 uses schema 4, and V3 schema 1
+bundles verify both the parent V2 policy and the trained speed head. Each runtime owns
+its recurrent state, including the two V3 activity traces.
 """
 
 from __future__ import annotations
@@ -19,13 +16,15 @@ V2_SPEC = "v2"
 
 
 def artifact_spec(artifact_dir: str | Path) -> str:
-    """``"v2"`` for a schema 4 card, ``"v1"`` for a card without ``spec_version``."""
+    """Identify a supported card before the version-specific integrity checks."""
     card = json.loads((Path(artifact_dir) / "model_card.json").read_text(encoding="utf-8"))
     if not isinstance(card, dict):
         raise ValueError("model_card.json must be an object")
     spec = card.get("spec_version")
     if spec is None:
         return "v1"
+    if spec == "v3" and card.get("schema_version") == 1:
+        return "v3"
     if spec != V2_SPEC:
         raise ValueError(f"Unsupported model card spec_version: {spec!r}")
     return V2_SPEC
@@ -76,6 +75,11 @@ class V2PolicyAdapter(torch.nn.Module):
 def load_deployment_policy(artifact_dir: str | Path, device: str = "cpu"):
     """(policy, contract, card, spec) for the node; ``policy`` follows the runtime convention."""
     spec = artifact_spec(artifact_dir)
+    if spec == "v3":
+        from flytrack_v3.deployment import load_bundle
+
+        policy, contract, card = load_bundle(artifact_dir, device=device)
+        return policy, contract, card, spec
     if spec == V2_SPEC:
         from flytrack_v2.contracts import SensorContractV2
         from flytrack_v2.model import load_policy

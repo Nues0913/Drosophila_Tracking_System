@@ -119,8 +119,8 @@ class ConnectomePolicyNode(Node):
         self.world = str(self.get_parameter("world").value)
         if self.world not in WORLDS:
             raise ValueError(f"world must be one of {WORLDS}, got {self.world!r}")
-        if self.world == "wind" and self.artifact_spec != "v2":
-            raise ValueError("world=wind needs a v2 policy: a v1 actor has no wind input")
+        if self.world == "wind" and self.artifact_spec not in ("v2", "v3"):
+            raise ValueError("world=wind needs a v2 or v3 policy with wind input")
         self.eye = HexEye(contract)
         self.runtime = PolicyRuntime(
             policy,

@@ -245,6 +245,7 @@ def test_evaluator_records_motion_from_active_scenario_event(monkeypatch, tmp_pa
         "flytrack_interfaces.msg",
         ControlTrace=object,
         OdorReading=object,
+        WindReading=object,
         ScenarioEvent=object,
         SensorTiming=object,
         TrackingMetrics=TrackingMetrics,

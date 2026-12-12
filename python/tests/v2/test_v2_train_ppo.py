@@ -566,7 +566,14 @@ def test_the_turn_term_pulls_the_mode_turn_to_the_teachers_label():
     def env(t, latent):
         return torch.ones(n, 1), torch.ones(n, 1), torch.zeros(n), torch.zeros(n, dtype=torch.bool)
 
-    policy, critic = _ToyPolicy(1), Critic(1, (16,))
+    # A random value estimate produces a time-dependent GAE even with zero
+    # rewards. Its normalized policy gradient can move both actions. Start
+    # at the exact zero return to isolate the turn term across worker orders.
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(5)
+        policy, critic = _ToyPolicy(1), Critic(1, (16,))
+    for parameter in critic.parameters():
+        nn.init.zeros_(parameter)
     actor = torch.optim.Adam(policy.parameters(), lr=1e-2)
     value = torch.optim.Adam(critic.parameters(), lr=1e-2)
     generator = torch.Generator().manual_seed(5)
@@ -582,7 +589,7 @@ def test_the_turn_term_pulls_the_mode_turn_to_the_teachers_label():
     with torch.no_grad():
         mode = policy.forward_code(torch.ones(1, 1), torch.zeros(1, policy.hidden)).dist.mode()[0]
     assert float(mode[1]) == pytest.approx(-0.4, abs=0.03)
-    assert float(mode[0]) == pytest.approx(0.5, abs=0.1)  # no speed term: only PPO noise
+    assert float(mode[0]) == pytest.approx(0.5, abs=0.1)  # no speed term
     assert "turn_loss" in metrics and "speed_loss" not in metrics
 
 

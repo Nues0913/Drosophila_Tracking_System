@@ -1,0 +1,166 @@
+import json
+from collections import Counter
+from itertools import product
+from types import SimpleNamespace
+
+import pytest
+from flytrack_v3.train import sha256
+
+from scripts.v3.evaluate import CONFIG, protocol_files
+from scripts.v3.recalculate import (
+    check_file,
+    cohort_counts,
+    episode_order,
+    identity,
+    registered_tests,
+)
+from scripts.v3.registry import verify_sources
+from scripts.v3.training_review import engineering
+
+
+def design(cfg, split):
+    variants = cfg["variants"] + (cfg["references"] if split == "formal" else [])
+    for v, s, w, m in product(variants, cfg["train_seeds"], cfg["worlds"], cfg["motions"]):
+        if v == "VO-late" and (w, m) != ("v1compat", "curved"):
+            continue
+        for entry in episode_order(cfg, v, s, w, split):
+            yield dict(variant=v, train_seed=s, world=w, motion=m, **entry)
+
+
+def test_design_counts_and_reference_seeds():
+    cfg, _ = protocol_files(sha256(CONFIG))
+    db = SimpleNamespace(cfg=cfg, registry=verify_sources(cfg))
+    assert identity(db, {}, "VO-late", 5)[1] == db.registry["VO-late"]["0"]["weights.pt"]
+    assert identity(db, {}, "VO2", 2)[0] == db.registry["VO2"]["2"]
+    stages = Counter(x["stage"] for x in design(cfg, "selection"))
+    assert stages == {0: 4800, 1: 19200, 2: 19200}
+    rows = list(design(cfg, "formal"))
+    assert cohort_counts(rows, cfg)["main"] == 56500
+    with pytest.raises(ValueError):
+        cohort_counts(rows[1:], cfg)
+    with pytest.raises(ValueError):
+        list(episode_order(cfg, "VO3", 1, "wind", "explore"))
+
+
+def synthetic(row):
+    hidden = row["scenario"] == "occlusion"
+    result = dict(
+        row,
+        tracked_bits="ff" * 150,
+        tracking_fraction=1.0,
+        steps=1200,
+        end_s=60.0,
+        success=True,
+        collision=False,
+        contact="none",
+        contact_phase=None,
+        mean_distance_m=1.0,
+        within_distance_fraction=1.0,
+        mean_speed_m_s=0.25,
+        bearing_error_deg=3.0,
+        sxx=2.0,
+        sxy=-0.1,
+        aligned_sxx=1.0,
+        aligned_sxy=0.1,
+        n=1199,
+        aligned_n=1000,
+        reacquisition_time_s=0.1 if hidden else None,
+        reacquisition_censored=False if hidden else None,
+        onset_xy=[0.0, 0.0],
+        survived_occlusion=hidden,
+        fixed_window_tracking=1.0 if hidden else None,
+    )
+    lengths = (160, 599, 0, 441) if hidden else (1200, 0, 0, 0)
+    for phase, n in zip(("before", "during", "gap", "after"), lengths, strict=True):
+        result[phase + "_steps"] = n
+        result[phase + "_tracking_fraction"] = 1.0 if n else None
+    result["artifact_sha256"] = "a" * 64
+    return result
+
+
+def test_small_complete_study_includes_both_controls_and_noise_levels():
+    cfg, _ = protocol_files()
+    cfg["episodes_per_cell"] = 1
+    cfg["statistics"]["bootstrap_resamples"] = 100
+    for k in ("primary", "sensitivity", "speed_clamp", "window_ablation", "episodes"):
+        cfg["formal"][k] //= 100
+    result = registered_tests([synthetic(r) for r in design(cfg, "formal")], cfg)
+    assert len(result["seed_cells"]) == 865 and len(result["cells"]) == 173
+    assert result["primary"]["G-A"]
+    assert not result["primary"]["collision_gate"] and not result["A3"]["meets_gate"]
+    assert result["E1"]["GRU3"]["meets_gate"] is None
+    assert result["E1"]["VO3"]["wander"]["matched"] == 10
+    assert not result["E1"]["VO3"]["meets_gate"]
+    json.dumps(result, allow_nan=False)
+
+
+def test_check_file_refuses_wrong_stage_model_even_when_file_digest_matches(tmp_path):
+    cfg, _ = protocol_files()
+    cfg["selection_episodes_per_cell"] = 1
+    db = SimpleNamespace(cfg=cfg, expected=sha256(CONFIG), require=lambda *args: tmp_path)
+    models = ["a" * 64, "b" * 64, "c" * 64]
+    rows = []
+    for item in episode_order(cfg, "VO3", 1, "wind", "selection"):
+        r = synthetic(item)
+        r.update(
+            commit=cfg["source"]["commit"],
+            run_id="selection",
+            train_seed=1,
+            world="wind",
+            motion="curved",
+            variant="VO3" if r["stage"] else "VO2",
+            artifact_sha256=models[r["stage"]],
+        )
+        rows.append(r)
+
+    def review():
+        data = tmp_path / "episodes.jsonl"
+        data.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        (tmp_path / "manifest.json").write_text(
+            json.dumps(
+                dict(
+                    source=cfg["source"]["commit"],
+                    protocol=db.expected,
+                    split="selection",
+                    seed=1,
+                    world="wind",
+                    motion="curved",
+                    variant="VO3",
+                    episodes=sha256(data),
+                    models={str(i): d for i, d in enumerate(models)},
+                    counts={"0": 1, "1": 4, "2": 4},
+                    seconds=1,
+                )
+            )
+        )
+        return check_file(db, "VO3", 1, "wind", "curved", models, "selection")
+
+    assert review()[0] == rows
+    rows[3]["artifact_sha256"] = models[2]
+    with pytest.raises(ValueError, match="artifact_sha256"):
+        review()
+
+
+def test_throughput_counts_only_new_steps_and_all_registered_units():
+    cfg, _ = protocol_files()
+    refs = {"V1": {"steps_per_s": 2}, "V2": {"steps_per_s": 4}}
+    records = [
+        dict(
+            variant=v,
+            seed=s,
+            costs=[
+                dict(seed=s, stage=n, seconds=10, peak_mib=100, new_samples=20, cumulative=n * 20)
+                for n in (1, 2)
+            ],
+        )
+        for v, s in product(cfg["variants"], cfg["train_seeds"])
+    ]
+    results = engineering(records, refs, cfg)
+    assert results["speed_passed"] and results["ratio"] == {"V1": 1.0, "V2": 0.5}
+    assert results["total_steps"] == 1200
+    for bad in [records[:-1], records + [records[0]]]:
+        with pytest.raises(ValueError):
+            engineering(bad, refs, cfg)
+    records[1]["costs"][0]["seconds"] = float("nan")
+    with pytest.raises(ValueError):
+        engineering(records, refs, cfg)

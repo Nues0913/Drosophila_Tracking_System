@@ -13,10 +13,11 @@ import json
 import urllib.request
 from pathlib import Path
 
-TAG = "gz-sensors10_10.0.2"
-BASE = f"https://raw.githubusercontent.com/gazebosim/gz-sensors/{TAG}/src/"
-FILES = {
-    "CameraSensor.cc": "705c56bd817eff1e30f9d9e50b54b006707e623d62ab09628fcb2965825b1c35",
+CAMERA_HASHES = {
+    "10.0.2": "705c56bd817eff1e30f9d9e50b54b006707e623d62ab09628fcb2965825b1c35",
+    "10.2.0": "717183b54b9f2fcc4637c876d5f69cac0e8f92d5c1c5d11aa56cbef917bbabf5",
+}
+UTILS = {
     "CameraSensorUtil.cc": "bb5f1112909188687768f69860a9035c0c2555db8e60d041a749c26d3dd80c57",
     "CameraSensorUtil.hh": "f9c968072fddcf7d746db9dbf0078ec446baa680fa82bdf104dca539a8f8531a",
 }
@@ -31,10 +32,19 @@ def replace_once(source: str, original: str, replacement: str) -> str:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--version", choices=CAMERA_HASHES)
     args = parser.parse_args()
+    version = args.version
+    if version is None:
+        lib = Path("/opt/ros/lyrical/opt/gz_sensors_vendor/lib/libgz-sensors.so")
+        version = lib.resolve(strict=True).name.removeprefix("libgz-sensors.so.")
+    if version not in CAMERA_HASHES:
+        raise ValueError(f"No verified camera sources for installed gz-sensors {version}")
+    base = f"https://raw.githubusercontent.com/gazebosim/gz-sensors/gz-sensors10_{version}/src/"
+    files = {"CameraSensor.cc": CAMERA_HASHES[version], **UTILS}
     args.output.mkdir(parents=True, exist_ok=True)
-    for name, expected in FILES.items():
-        with urllib.request.urlopen(BASE + name, timeout=60) as response:
+    for name, expected in files.items():
+        with urllib.request.urlopen(base + name, timeout=60) as response:
             payload = response.read()
         if hashlib.sha256(payload).hexdigest() != expected:
             raise ValueError(f"Upstream SHA-256 differs for {name}; refusing to compile")
@@ -81,8 +91,9 @@ def main():
     (args.output / "source_manifest.json").write_text(
         json.dumps(
             {
-                "upstream": BASE,
-                "upstream_sha256": FILES,
+                "version": version,
+                "upstream": base,
+                "upstream_sha256": files,
                 "patched_camera_sha256": hashlib.sha256(source.encode()).hexdigest(),
                 "basis": "complete sensor image message, immediately before Gazebo publication",
             },

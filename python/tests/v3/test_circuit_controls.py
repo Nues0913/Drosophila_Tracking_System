@@ -1,0 +1,119 @@
+"""Biological controls conserve parent anatomy except for the registered intervention."""
+
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+import torch
+from flytrack_v3.lesions import (
+    Perturbation,
+    cells,
+    matched_cells,
+    matched_edges,
+    pathway,
+    swapped_sources,
+)
+from flytrack_v3.ordered import OrderedInference, row_sum
+from flytrack_v3.plasticity import Fit, imitation
+
+from scripts.v3.circuit_data import target
+from scripts.v3.circuit_io import read, save_state, write_new
+
+
+def anatomy():
+    return SimpleNamespace(
+        n_nodes=10,
+        n_edges=8,
+        pre=np.array([0, 1, 2, 3, 4, 5, 6, 7]),
+        post=np.array([8, 9, 8, 9, 8, 9, 8, 9]),
+        node_ids=np.arange(100, 110),
+        sign=np.array([1, 1, 1, 1, -1, -1, -1, -1, 1, 1]),
+        side=np.zeros(10),
+        input_mask=np.array([1] * 8 + [0, 0]),
+        synapse_count=np.array([5, 5, 5, 5, 3, 3, 3, 3]),
+        type_names=np.array(["A", "B", "C", "D", "M"]),
+        type_index=np.repeat(np.arange(5), 2),
+    )
+
+
+def test_edge_and_cell_controls_are_disjoint_and_signed():
+    g = anatomy()
+    c = cells(g, "A")
+    assert c.tolist() == [0, 1]
+    assert matched_cells(g, c, 52, [8, 9]).tolist() == [2, 3]
+    t = pathway(g, "A", "M")
+    assert t.tolist() == [0, 1] and matched_edges(g, t, 8).tolist() == [2, 3]
+    with pytest.raises(ValueError, match="absent"):
+        pathway(g, "M", "A")
+    with pytest.raises(ValueError, match="no matched"):
+        matched_edges(g, np.array([0, 2]), 8)
+    with pytest.raises(ValueError, match="one intervention"):
+        Perturbation.create(None, silence=c, cut=t)
+
+
+def test_shuffle_preserves_the_graph_constraints_and_original_slots():
+    g = anatomy()
+    source = g.pre.copy()
+    sham, info = swapped_sources(g, 39, 0)
+    np.testing.assert_array_equal(source, sham)
+    assert info["changed_edges"] == 0
+    trial, info = swapped_sources(g, 39, 1)
+    assert info["changed_edges"] > 0
+    np.testing.assert_array_equal(trial, swapped_sources(g, 39, 1)[0])
+    np.testing.assert_array_equal(g.pre, source)
+    np.testing.assert_array_equal(g.sign[source], g.sign[trial])
+    assert sorted(trial) == sorted(source)
+    assert len(set(zip(trial, g.post, strict=True))) == g.n_edges
+
+
+def test_one_actor_sparse_reduction_preserves_empty_rows():
+    matrix = torch.tensor([[0.0, 2.0, 0.0], [0.0, 0.0, 0.0], [8.0, 3.0, 4.0]])
+    csr = matrix.to_sparse_csr()
+    rates = torch.tensor([[3.0, 2.0], [4.0, 4.0], [5.0, 1.0]])
+    with pytest.raises(ValueError, match="inference"):
+        row_sum(csr, rates)
+    with torch.no_grad(), OrderedInference() as mode:
+        for n in (1, 2):
+            actual = torch.sparse.mm(csr, rates[:, :n])
+            torch.testing.assert_close(actual, matrix @ rates[:, :n], atol=0, rtol=0)
+        assert mode.calls == 2
+        with pytest.raises(ValueError, match="inference"):
+            torch.sparse.mm(csr, torch.ones(3, 3))
+    with torch.no_grad(), OrderedInference(16) as mode:
+        r = rates.repeat(1, 8)
+        for sparse in (csr, matrix.to_sparse_coo()):
+            actual = torch.sparse.mm(sparse, r)
+            torch.testing.assert_close(actual, matrix @ r, atol=0, rtol=0)
+        assert mode.calls == 2
+
+
+def test_imitation_stops_at_first_contact_and_keeps_teacher_out_of_codes():
+    batch = dict(
+        kinematics=torch.tensor(
+            [[[0.4, 0.0, 0.15, 0.2], [2.0, 0.0, 0.0, 0.2], [2.0, 0.0, 0.0, 0.2]]]
+        ),
+        teacher=torch.full((1, 3, 2), 0.25),
+        live=torch.tensor([[True, True, False]]),
+        occluded=torch.tensor([[True, True, True]]),
+    )
+    y, w = target(batch, risk=2.0)
+    assert y[0, 0, 0] == 0 and y[0, 1, 0] == 0.5
+    assert w.tolist() == [[3.5, 1.5, 0.0]]
+    out = torch.ones_like(y, requires_grad=True)
+    loss, *_ = imitation(out, y, y, w, Fit())
+    loss.backward()
+    assert out.grad[0, 0].count_nonzero() and not out.grad[0, -1].count_nonzero()
+    assert torch.equal(target(batch, teacher="paper")[0], batch["teacher"])
+
+
+def test_circuit_evidence_is_never_overwritten(tmp_path):
+    path = tmp_path / "cfg.json"
+    write_new(path, {"a": 1})
+    with pytest.raises(FileExistsError):
+        write_new(path, {"a": 2})
+    assert read(path) == {"a": 1}
+    p = tmp_path / "checkpoint.pt"
+    save_state(p, dict(step=1))
+    with pytest.raises(FileExistsError):
+        save_state(p, dict(step=2))
+    assert torch.load(p, weights_only=True)["step"] == 1

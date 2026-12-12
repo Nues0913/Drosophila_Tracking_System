@@ -11,6 +11,7 @@ from pathlib import Path
 import torch
 from flytrack_v3.circuit import PRIMARY, STRUCTURAL, CircuitActor, load_circuit
 from flytrack_v3.narrow import NarrowInference
+from flytrack_v3.ordered import OrderedInference
 from flytrack_v3.plasticity import Fit
 
 from scripts.v3.circuit_audit import REGISTRY, audit
@@ -32,6 +33,7 @@ def arguments():
     p.add_argument("--narrow", type=Path)
     phases = p.add_subparsers(dest="phase", required=True)
     testing = phases.add_parser("audit")
+    testing.add_argument("--ordered", action="store_true")
     gather = phases.add_parser("collect")
     optimize = phases.add_parser("fit")
     evaluation = phases.add_parser("evaluate")
@@ -81,7 +83,15 @@ def main():
         if getattr(args, "vectors", None):
             restore_vectors(c, args.vectors)
         if args.phase == "audit":
-            print("AUDIT", write_new(args.out, dict(revision=args.revision, **audit(c))))
+            if args.ordered and args.narrow:
+                raise ValueError("choose only one CSR implementation")
+            with OrderedInference() if args.ordered else nullcontext() as order:
+                result = audit(c)
+            if args.ordered:
+                if not order.calls:
+                    raise ValueError("ordered audit was not active")
+                result.update(reduction="ordered CSR", multiplications=order.calls)
+            print("AUDIT", write_new(args.out, dict(revision=args.revision, **result)))
         elif args.phase == "collect":
             collect(
                 c,

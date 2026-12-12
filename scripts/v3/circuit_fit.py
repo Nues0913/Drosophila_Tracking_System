@@ -10,6 +10,7 @@ from pathlib import Path
 import torch
 from flytrack_core.contracts import file_sha256
 from flytrack_v3.circuit import PLASTIC, changes, fingerprint, frozen_fingerprint, install
+from flytrack_v3.ordered import OrderedInference
 from flytrack_v3.plasticity import Plasticity, imitation, sequence
 
 from scripts.v3.circuit_data import target, training_set
@@ -85,17 +86,27 @@ def rollback(circuit, origin, data, cfg, labels, weights):
     """Hold all other parameters and sequences fixed, restore the original core, then rescue."""
     p = circuit.policy
     updated = changes(p)
-    current, after = objective(p, data, labels, weights, cfg)
-    try:
-        install(p, origin)
-        original, before = objective(p, data, labels, weights, cfg)
-    finally:
-        install(p, updated)
-    rescued, restored = objective(p, data, labels, weights, cfg)
+    # Native CUDA CSR can accumulate the same row in different orders even
+    # with deterministic algorithms enabled. Require *exact* rescue under
+    # fixed-order CSR. Do not change the forward or backward used for training.
+    with OrderedInference(16) as mode:
+        current, after = objective(p, data, labels, weights, cfg)
+        try:
+            install(p, origin)
+            original, before = objective(p, data, labels, weights, cfg)
+        finally:
+            install(p, updated)
+        rescued, restored = objective(p, data, labels, weights, cfg)
+    if mode.calls != 3 * current.shape[1] * p.core.substeps:
+        raise ValueError("incomplete recurrent replay audit")
     delta = (current - original).abs().amax((0, 1))
     error = float((rescued - current).abs().max())
-    torch.testing.assert_close(rescued, current, atol=1e-6, rtol=1e-5)
+    torch.testing.assert_close(rescued, current, atol=0, rtol=0)
+    if after != restored or fingerprint(changes(p)) != fingerprint(updated):
+        raise ValueError("inexact rescue")
     return dict(
+        reduction="ordered CSR",
+        multiplications=mode.calls,
         sequences=len(current),
         before=before,
         after=after,

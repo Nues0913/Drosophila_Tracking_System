@@ -9,6 +9,7 @@ from scripts.v3.evaluate import CONFIG
 from scripts.v3.provenance import Evidence, checkpoint_path, locate, publications
 from scripts.v3.recovery import build, chunks, rehydrate, restore_plan
 from scripts.v3.registry import Publisher, read, write_new
+from scripts.v3.restore_study import catalogue, publish, required_units, restore
 
 
 def example(tmp_path, capsys, name="selection/VO3/s1/wind-curved"):
@@ -96,3 +97,35 @@ def test_cross_job_conflict_and_invalid_checkpoint_identity(tmp_path, capsys):
     for bad in (dict(seed=3), dict(stage=1), dict(step=0), dict(variant="V3")):
         with pytest.raises(ValueError):
             checkpoint_path(p, dict(progress, **bad))
+
+
+def test_restored_catalogue_pins_interrupted_logs_and_receipts(tmp_path, capsys):
+    store, folder, key = example(tmp_path / "input", capsys)
+    expected = store.expected
+    args = store.root.parent, "study", expected
+    cfg = Evidence(store.root, expected).cfg
+    keys = required_units(cfg)
+    assert len(keys) == 60 + 120 + 6 + 2 + 145
+    assert key in keys
+    assert "formal-VO-late-s1-wind-curved" not in keys
+    with pytest.raises(ValueError, match="incomplete formal"):
+        catalogue(*args)
+    table = catalogue(*args, complete=False)
+    assert table["jobs"] == {"first.log": {"finished": False, "units": [key]}}
+    index = tmp_path / "catalogue"
+    digest = publish(table, index)
+    pinned = index / "catalogue.json"
+    receipt_name = f"study/receipts/{key}.json"
+    assert receipt_name in (index / "files.txt").read_text().splitlines()
+    dest = tmp_path / "restored"
+    with pytest.raises(ValueError, match="catalogue digest"):
+        restore(store.root.parent, dest, pinned, "0" * 64)
+    assert not dest.exists()
+    assert restore(store.root.parent, dest, pinned, digest) == 1
+    assert catalogue(dest, "study", expected, complete=False) == table
+    with pytest.raises(FileExistsError):
+        restore(store.root.parent, dest, pinned, digest)
+    (store.root.parent / receipt_name).write_text("{}")
+    with pytest.raises(ValueError, match="differs from catalogue"):
+        restore(store.root.parent, tmp_path / "bad", pinned, digest)
+    assert not (tmp_path / "bad").exists()

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import math
 import os
 import signal
 import time
@@ -33,6 +35,20 @@ SENSOR_TOPICS = (
 )
 WIND_TOPIC = "/fly/wind"
 WORLDS = ("v1compat", "wind")
+AUDIT_COMMANDS = os.environ.get("FLYTRACK_V3_COMMAND_LOG") == "1"
+
+
+def audit_event(event, stamp_ns, **details):
+    """Local evidence only, after command publication. No new ROS subscriptions."""
+    print(
+        "CONTROL",
+        json.dumps(
+            dict(event=event, stamp_ns=stamp_ns, **details),
+            allow_nan=False,
+            separators=(",", ":"),
+        ),
+        flush=True,
+    )
 
 
 def image_to_grayscale(message: Image) -> np.ndarray:
@@ -269,10 +285,13 @@ class ConnectomePolicyNode(Node):
         )
         self.last_activity_stamp = -float("inf")
         self.publish_stop()
+        if AUDIT_COMMANDS:
+            audit_event("reset", now.nanoseconds, dropped=discarded)
         response.success, response.message = True, "Policy state and sensor buffers reset"
         return response
 
     def control_callback(self) -> None:
+        cpu_started = time.thread_time_ns() if AUDIT_COMMANDS else 0
         started_ns = time.monotonic_ns()
         profile_sequence = self.profiler.next_command_sequence()
         now = self.get_clock().now()
@@ -284,6 +303,8 @@ class ConnectomePolicyNode(Node):
             publish_started_ns = time.monotonic_ns()
             self.publish_stop()
             published_ns = time.monotonic_ns()
+            if AUDIT_COMMANDS:
+                audit_event("failure", now.nanoseconds, published_ns=published_ns)
             self.get_logger().error(f"Policy inference failed: {error}", throttle_duration_sec=5)
             self.profiler.record_command(
                 command_sequence=profile_sequence,
@@ -307,6 +328,7 @@ class ConnectomePolicyNode(Node):
         publish_started_ns = time.monotonic_ns()
         self.command_publisher.publish(message)
         published_ns = time.monotonic_ns()
+        cpu_elapsed = time.thread_time_ns() - cpu_started if AUDIT_COMMANDS else 0
         traced = len(self.runtime.stamps)
         samples = self.profiler.sensor_references(
             self.runtime.stamps[:traced], self.tracer.latest, valid[:traced]
@@ -319,6 +341,22 @@ class ConnectomePolicyNode(Node):
             self.runtime.stamps[:traced],
             self.runtime.last_inference_latency_ms is not None,
         )
+        if AUDIT_COMMANDS:
+            audit_event(
+                "command",
+                now.nanoseconds,
+                sequence=trace_sequence,
+                started_ns=started_ns,
+                published_ns=published_ns,
+                thread_cpu_ns=cpu_elapsed,
+                armed=bool(self.runtime.armed),
+                inference=self.runtime.last_inference_latency_ms is not None,
+                valid=[bool(v) for v in valid],
+                sensor_stamps_ns=[
+                    round(t * 1e9) if math.isfinite(t) else None for t in self.runtime.stamps
+                ],
+                action=[message.linear.x, message.angular.z],
+            )
         if self.runtime.last_inference_latency_ms is not None:
             latency_message = Float64()
             latency_message.data = self.runtime.last_inference_latency_ms

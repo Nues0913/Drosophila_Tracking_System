@@ -7,6 +7,7 @@ import pytest
 
 class FakeRuntime:
     def __init__(self):
+        self.armed = False
         self.stamps = np.full(3, np.nan)
         self.last_inference_latency_ms = None
         self.last_profile_spans_ns = {}
@@ -40,11 +41,14 @@ class FakeTracer:
         return sequence, "publisher_called"
 
 
-def test_control_callback_does_not_claim_trace_for_failed_tick(tmp_path):
+@pytest.mark.parametrize("audit", [False, True])
+def test_control_callback_does_not_claim_trace_for_failed_tick(tmp_path, monkeypatch, capsys, audit):
     pytest.importorskip("torch")
+    from flytrack_policy import node
     from flytrack_policy.node import ConnectomePolicyNode
     from flytrack_policy.profiling import PolicyProfiler
 
+    monkeypatch.setattr(node, "AUDIT_COMMANDS", audit)
     output_path = tmp_path / "callback-profile.jsonl"
     profiler = PolicyProfiler(enabled=True, output_path=str(output_path))
     tracer = FakeTracer()
@@ -83,3 +87,17 @@ def test_control_callback_does_not_claim_trace_for_failed_tick(tmp_path):
         "publisher_called",
     ]
     assert tracer.emitted == [0]
+    events = [
+        json.loads(line.removeprefix("CONTROL "))
+        for line in capsys.readouterr().out.splitlines()
+        if line.startswith("CONTROL ")
+    ]
+    if audit:
+        assert [row["event"] for row in events] == ["failure", "command"]
+        assert events[1]["sequence"] == 0
+        assert events[1]["sensor_stamps_ns"] == [None] * 3
+        assert events[1]["valid"] == [False] * 3
+        assert events[1]["published_ns"] >= events[1]["started_ns"]
+        assert events[1]["thread_cpu_ns"] > 0 and not events[1]["inference"]
+    else:
+        assert events == []

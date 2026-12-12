@@ -6,7 +6,7 @@ import pytest
 import torch
 
 from scripts.v3.circuit_compare import paired
-from scripts.v3.circuit_drift import reference
+from scripts.v3.circuit_history import reference
 
 
 def test_reference_rebuilds_starts_and_ignores_stored_or_privileged_state():
@@ -64,3 +64,25 @@ def test_same_denominator_can_hide_success_to_miss_transition():
         paired(rows, [rows[0], rows[0]])
     with pytest.raises(ValueError, match="align"):
         paired(rows, [rows[0], dict(rows[1], scenario="normal")])
+
+
+def test_retention_is_visible_training_only_and_cannot_mutate_parent():
+    from flytrack_v3.plasticity import Fit, visible_kl
+
+    x = torch.full((2, 3, 2), 2.0, requires_grad=True)
+    y = torch.ones_like(x, requires_grad=True)
+    live = torch.tensor([[True, True, True], [True, False, False]])
+    hidden = torch.tensor([[True, False, True], [True, True, False]])
+    log_std = torch.zeros(2, requires_grad=True)
+    loss = visible_kl(x, y, log_std, live, hidden)
+    assert loss.item() == 1
+    loss.backward()
+    assert log_std.grad is None and y.grad is None
+    expected = torch.zeros_like(x)
+    expected[0, 1] = 1
+    assert torch.equal(x.grad, expected)
+    assert visible_kl(x, y, log_std, live, live).item() == 0
+    with pytest.raises(ValueError):
+        visible_kl(x, y, log_std, live.float(), hidden)
+    with pytest.raises(ValueError):
+        Fit(visible_kl=-0.001)

@@ -16,10 +16,20 @@ from flytrack_v3.plasticity import Plasticity
 from flytrack_v3.stability import quiet
 
 from scripts.v3.circuit_data import target, training_set
+from scripts.v3.circuit_history import reference
 from scripts.v3.circuit_io import read, save_state, write_new
 from scripts.v3.circuit_world import DEV
 
-METRICS = ("loss", "nll", "activity_penalty", "grad_norm", *PLASTIC, "pair", "pair_steps")
+METRICS = (
+    "loss",
+    "nll",
+    "activity_penalty",
+    "grad_norm",
+    *PLASTIC,
+    "pair",
+    "pair_steps",
+    "visible_kl",
+)
 
 
 def restore_vectors(circuit, folder):
@@ -204,12 +214,20 @@ def fit(circuit, folders, out, config, updates, save_every, revision, *, resume=
     learner = Plasticity(circuit, config)
     policy = learner.p
     device = learner.device
+    data, inputs = training_set(circuit, folders, device)
+    initial_peak = None
+    if config.visible_kl:
+        # The parent must run its own full history before loading any student.
+        if fingerprint(changes(policy)) != circuit.initial_dynamics:
+            raise ValueError("need the untouched V2 reference")
+        teacher, initial_peak = reference(policy, data)
+        data["reference"] = teacher["mean"]
+        del teacher
     source = None
     if start:
         source = restore_vectors(circuit, start)
         if not source["audit"].get("neutral", {}).get("eligible"):
             raise ValueError("unverified warm start")
-    data, inputs = training_set(circuit, folders, device)
     if (
         set(m["world"] for m in inputs) != {"wind", "v1compat"}
         or inputs[0]["chunk"] - config.burn < 64
@@ -232,6 +250,7 @@ def fit(circuit, folders, out, config, updates, save_every, revision, *, resume=
         warm_start=source["vectors"] if source else None,
         refresh_every=save_every,
         original=fingerprint(changes(policy)),
+        reference=circuit.initial_dynamics if config.visible_kl else None,
         frozen=learner.frozen,
         data=[m["sha256"] for m in inputs],
         chunk=inputs[0]["chunk"],
@@ -287,6 +306,7 @@ def fit(circuit, folders, out, config, updates, save_every, revision, *, resume=
             step=until,
             audit=summary,
             training_history_peak=history_peak,
+            reference_history_peak=initial_peak,
             replay=test,
             fit_seconds=elapsed,
             peak_allocated_mib=peak,

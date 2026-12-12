@@ -37,6 +37,7 @@ class Fit:
     burn: int = 16
     delay: int = DELAY
     activity: float = ACTIVITY
+    visible_kl: float = 0.0
 
     def __post_init__(self):
         if (
@@ -57,8 +58,25 @@ class Fit:
             or not 16 <= self.burn <= 160
             or not 0 < self.delay < WINDOW
             or self.activity != ACTIVITY
+            or not 0 <= self.visible_kl <= 128
         ):
             raise ValueError("invalid plasticity settings")
+
+
+def visible_kl(latent, reference, log_std, live, occluded):
+    """KL to the unmodified parent on live visible steps, with fixed variance."""
+    if (
+        latent.shape != reference.shape
+        or latent.shape != (*live.shape, 2)
+        or log_std.shape != (2,)
+        or occluded.shape != live.shape
+        or live.dtype != torch.bool
+        or occluded.dtype != torch.bool
+    ):
+        raise ValueError("unexpected visible retention batch")
+    mask = live & ~occluded
+    error = torch.where(mask[..., None], latent - reference.detach(), 0.0)
+    return 0.5 * (error * (-log_std.detach()).exp()).square().sum() / mask.sum().clamp_min(1)
 
 
 def sequence(p, code, initial):
@@ -129,7 +147,16 @@ class Plasticity:
         count = live.sum().clamp_min(1)
         teacher = torch.where(live, nll, 0.0).sum() / count
         penalty = cfg.activity * torch.where(live, activity, 0.0).sum() / count
-        loss = teacher + penalty + cfg.pair_weight * pair
+        retention = latent.new_zeros(())
+        if cfg.visible_kl:
+            retention = visible_kl(
+                latent,
+                batch["reference"][:, cfg.burn :],
+                self.p.log_std,
+                live,
+                batch["occluded"][:, cfg.burn :],
+            )
+        loss = teacher + penalty + cfg.pair_weight * pair + cfg.visible_kl * retention
         loss.backward()
         core = self.p.core
         # Per-path chemical offsets and generic gains would otherwise duplicate the same DOF.
@@ -153,6 +180,7 @@ class Plasticity:
                 *norms,
                 pair.detach(),
                 mask.sum().float(),
+                retention.detach(),
             )
         )
 

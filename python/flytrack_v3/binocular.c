@@ -11,17 +11,40 @@
 #define FLYTRACK_NEON
 #endif
 
+#ifdef FLYTRACK_SHIFT_ROWS
+#include "shifted_rows.h"
+#endif
+
 void flytrack_binocular(int rows, int cycles, const int32_t *ptr,
         const uint16_t *index, const float *weight, const float *bias,
         const float *ratio, const float *drive, const uint8_t *valid,
         float *voltage, float *rates, float *scratch) {
     size_t size = 2u * (unsigned)rows;
+#ifdef FLYTRACK_SHIFT_ROWS
+    // A compact square matrix is bounded by the width of its column indices.
+    uint8_t spans[UINT16_MAX + 1u];
+    if (rows > 0 && (unsigned)rows <= sizeof(spans))
+        find_spans(rows, ptr, index, weight, spans);
+#endif
     for (size_t i = 0; i < size; ++i)
         rates[i] = voltage[i] < 0 ? 0 : voltage[i];
     for (int step = 0; step < cycles; ++step) {
         float *in = (step & 1) ? scratch : rates;
         float *out = (step & 1) ? rates : scratch;
         for (int row = 0; row < rows; ++row) {
+#ifdef FLYTRACK_SHIFT_ROWS
+            if ((unsigned)rows <= sizeof(spans) && spans[row] > 1) {
+                int n = spans[row];
+                if (n == EYE_ROWS)
+                    shifted_update(row, EYE_ROWS, ptr, index, weight, bias,
+                                   ratio, drive, valid, voltage, in, out);
+                else
+                    shifted_update(row, 2*EYE_ROWS, ptr, index, weight, bias,
+                                   ratio, drive, valid, voltage, in, out);
+                row += n - 1;
+                continue;
+            }
+#endif
             size_t dest = 2u * (unsigned)row;
             int end = ptr[row + 1];
             float sum[2] = {0.0f, 0.0f};

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass
+from fractions import Fraction
 
 import numpy as np
 import torch
@@ -74,7 +75,7 @@ def matched_cells(graph, targets, seed, motor):
         if not len(candidate):
             raise ValueError("no matched control neuron without replacement")
         distance = ((features[candidate] - features[i]) ** 2).sum(axis=1)
-        j = rng.choice(candidate[np.argsort(distance)[:3]])
+        j = rng.choice(candidate[np.argsort(distance, kind="stable")[:3]])
         available[j] = False
         chosen.append(j)
     return np.sort(chosen)
@@ -97,7 +98,7 @@ def matched_edges(graph, targets, seed):
         if not len(candidate):
             raise ValueError("no matched control edges without replacement")
         distance = np.abs(np.log(counts[candidate] / counts[i]))
-        j = rng.choice(candidate[np.argsort(distance)[:3]])
+        j = rng.choice(candidate[np.argsort(distance, kind="stable")[:3]])
         available[j] = False
         chosen.append(j)
     return np.sort(chosen)
@@ -117,28 +118,33 @@ def feedback_sets(graph, cell_type, seeds):
     if len(slots) != len(family):
         raise ValueError("duplicate intra-type connections")
     reverse = {i: slots[b, a] for (a, b), i in slots.items() if (b, a) in slots and a != b}
+
+    def gap(a, b):
+        x, y = int(counts[a]), int(counts[b])
+        return Fraction(max(x, y), min(x, y))
+
     possible = {}
     for i in sorted(reverse):
         same_post = family[post[family] == post[i]]
         source = pre[same_post]
-        ratio = counts[same_post] / counts[i]
+        strength = counts[same_post].astype(np.int64)
         keep = (
             (source != post[i])
             & (graph.side[source] == graph.side[pre[i]])
             & (graph.sign[source] == graph.sign[pre[i]])
-            & (ratio >= 0.8)
-            & (ratio <= 1.25)
+            & (5 * strength >= 4 * int(counts[i]))
+            & (4 * strength <= 5 * int(counts[i]))
         )
         candidates = [int(t) for t in same_post[keep] if t not in reverse]
         if candidates:
-            possible[i] = sorted(
-                candidates, key=lambda t: (abs(np.log(counts[t] / counts[i])), int(t))
-            )[:3]
+            # Compare ratios with exact integer cross-products, avoiding
+            # platform-dependent rounding of equal log distances.
+            possible[i] = sorted(candidates, key=lambda t: (gap(t, i), int(t)))[:3]
     chosen, used = [], set()
 
     def priority(k):
-        difference = np.abs(np.log(counts[possible[k]] / counts[k]))
-        return -len(possible[k]), float(difference.mean()), -int(counts[k]), k
+        difference = sum(gap(i, k) for i in possible[k])
+        return -len(possible[k]), difference, -int(counts[k]), k
 
     for i in sorted(possible, key=priority):
         if int(post[i]) in used or reverse[i] in chosen:
@@ -198,7 +204,9 @@ def swapped_sources(graph, seed, passes=3, *, absolute=None):
         (graph.sign[pre], graph.side[pre], graph.side[post], graph.synapse_count), axis=1
     )
     _, group = np.unique(labels, axis=0, return_inverse=True)
-    groups = np.split(np.argsort(group), np.cumsum(np.bincount(group))[:-1])
+    # The permutation operates on the sorted *indices*. Default quicksort
+    # can order equal counts differently on x86 and ARM.
+    groups = np.split(np.argsort(group, kind="stable"), np.cumsum(np.bincount(group))[:-1])
     swaps = 0
     for _ in range(passes):
         for members in groups:
@@ -250,6 +258,7 @@ def swapped_sources(graph, seed, passes=3, *, absolute=None):
 
     return pre, dict(
         swaps=swaps,
+        ordering="stable-original-slot-v1",
         changed_edges=graph.n_edges - int(retained.sum()),
         changed_slots=int((pre != graph.pre).sum()),
         singleton=share(singleton),

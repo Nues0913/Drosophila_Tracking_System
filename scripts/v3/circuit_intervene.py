@@ -12,6 +12,7 @@ import time
 from contextlib import nullcontext
 from pathlib import Path
 
+import numpy as np
 import torch
 from flytrack_core.contracts import file_sha256
 from flytrack_v2.eval.runner import json_line, rotate_wind, run_episodes, swap_odor, to_records
@@ -19,7 +20,7 @@ from flytrack_v2.interfaces import reset_rows
 from flytrack_v3.circuit import changes, fingerprint, frozen_fingerprint, load_circuit, observations
 from flytrack_v3.deterministic import MatchedInference
 from flytrack_v3.diagnostics import Recorder
-from flytrack_v3.lesions import Perturbation
+from flytrack_v3.lesions import Perturbation, digest
 from flytrack_v3.narrow import NarrowInference
 
 from scripts.v3.circuit_audit import REGISTRY
@@ -287,6 +288,17 @@ def run(args):
     path = args.out / "episodes.jsonl"
     path.write_text("".join(json_line(r) for r in rows))
     descriptions = {k: op.description if op else dict(kind=k) for k, op in arms.items()}
+    for key, op in arms.items():
+        if descriptions[key]["kind"] != "rewire":
+            continue
+        # Recover the original slot order from the CSR actually used.
+        src = op.layout.columns.cpu().numpy()[np.argsort(op.layout.order)]
+        if digest(src) != descriptions[key]["source_sha256"]:
+            raise ValueError("rewired sources differ from the executed CSR")
+        path_src = args.out / f"sources-{descriptions[key]['seed']}.npy"
+        with path_src.open("xb") as f:
+            np.save(f, src, allow_pickle=False)
+        descriptions[key]["array"] = {"path": path_src.name, "sha256": file_sha256(path_src)}
     meta = dict(
         split="mechanism",
         interventions=descriptions,

@@ -8,7 +8,7 @@ from flytrack_v3.train import sha256
 from scripts.v3.evaluate import CONFIG
 from scripts.v3.provenance import Evidence, checkpoint_path, locate, publications
 from scripts.v3.recovery import build, chunks, pending_fits, rehydrate, restore_plan
-from scripts.v3.registry import Publisher, read, write_new
+from scripts.v3.registry import BACKBONES, Publisher, read, write_new
 from scripts.v3.restore_study import catalogue, publish, required_units, restore
 
 
@@ -34,7 +34,18 @@ def example(tmp_path, capsys, name="selection/VO3/s1/wind-curved"):
     return store, folder, key
 
 
-def test_recovery_reconstructs_published_units_once(tmp_path, capsys):
+@pytest.fixture
+def historical_index(monkeypatch):
+    """Exercise synthetic archive recovery without making the R1 actor executable."""
+
+    def index(cfg):
+        assert sha256(BACKBONES) == cfg["source"]["backbones_sha256"]
+        return read(BACKBONES)
+
+    monkeypatch.setattr("scripts.v3.provenance.verify_sources", index)
+
+
+def test_recovery_reconstructs_published_units_once(tmp_path, capsys, historical_index):
     store, folder, key = example(tmp_path, capsys)
     db = Evidence(store.root, store.expected)
     plan = restore_plan(db)
@@ -83,7 +94,7 @@ def test_compact_plan_preserves_unfinished_training_data_and_model_order():
     assert pending_fits(dict(plan, remaining=[]), [1])["todo"] == {}
 
 
-def test_unsealed_results_and_undeclared_files(tmp_path, capsys):
+def test_unsealed_results_and_undeclared_files(tmp_path, capsys, historical_index):
     store, folder, key = example(tmp_path, capsys, "formal/VO3/s1/wind-curved")
     db = Evidence(store.root, store.expected)
     with pytest.raises(ValueError, match="formal data"):
@@ -119,7 +130,7 @@ def test_cross_job_conflict_and_invalid_checkpoint_identity(tmp_path, capsys):
             checkpoint_path(p, dict(progress, **bad))
 
 
-def test_restored_catalogue_pins_interrupted_logs_and_receipts(tmp_path, capsys):
+def test_restored_catalogue_pins_interrupted_logs_and_receipts(tmp_path, capsys, historical_index):
     store, folder, key = example(tmp_path / "input", capsys)
     expected = store.expected
     args = store.root.parent, "study", expected

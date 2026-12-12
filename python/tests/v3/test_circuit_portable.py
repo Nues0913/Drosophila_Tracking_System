@@ -79,3 +79,13 @@ def test_exploratory_bundle_is_not_authorized_for_ros(tmp_path):
     (tmp_path / "alias").symlink_to(tmp_path / "model_card.json")
     with pytest.raises(ValueError, match="links"):
         inspect(tmp_path)
+
+
+def test_schema1_dispatch_stops_before_any_io(tmp_path):
+    from flytrack_v3 import deployment
+
+    with pytest.raises(RuntimeError, match="schema 1 is withdrawn"):
+        deployment.export_bundle(None, None, tmp_path / "no-output")
+    with pytest.raises(RuntimeError, match="schema 1 is withdrawn"):
+        deployment.load_bundle(None)
+    assert not list(tmp_path.iterdir())

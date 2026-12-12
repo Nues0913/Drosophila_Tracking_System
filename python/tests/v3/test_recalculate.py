@@ -16,7 +16,7 @@ from scripts.v3.recalculate import (
     identity,
     registered_tests,
 )
-from scripts.v3.registry import verify_sources
+from scripts.v3.registry import BACKBONES, ROOT, read, verify_sources
 from scripts.v3.training_review import engineering
 
 
@@ -29,9 +29,23 @@ def design(cfg, split):
             yield dict(variant=v, train_seed=s, world=w, motion=m, **entry)
 
 
+def test_withdrawn_registry_fails_closed_and_preserves_historical_digests():
+    cfg, _ = protocol_files(sha256(CONFIG))
+    # R1 is intentionally no longer executable. Never rewrite the frozen registry.
+    with pytest.raises(
+        ValueError, match=r"changed implementation: python/flytrack_v3/deployment\.py"
+    ):
+        verify_sources(cfg)
+    frozen = read(ROOT / cfg["source"]["files"])
+    assert {name for name, digest in frozen.items() if sha256(ROOT / name) != digest} == {
+        "python/flytrack_v3/deployment.py"
+    }
+
+
 def test_design_counts_and_reference_seeds():
     cfg, _ = protocol_files(sha256(CONFIG))
-    db = SimpleNamespace(cfg=cfg, registry=verify_sources(cfg))
+    assert sha256(BACKBONES) == cfg["source"]["backbones_sha256"]
+    db = SimpleNamespace(cfg=cfg, registry=read(BACKBONES))
     assert identity(db, {}, "VO-late", 5)[1] == db.registry["VO-late"]["0"]["weights.pt"]
     assert identity(db, {}, "VO2", 2)[0] == db.registry["VO2"]["2"]
     stages = Counter(x["stage"] for x in design(cfg, "selection"))

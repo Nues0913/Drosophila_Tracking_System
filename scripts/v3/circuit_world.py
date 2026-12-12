@@ -15,7 +15,7 @@ from flytrack_v3.circuit import PLASTIC, SPEED, STEER, changes, fingerprint
 from flytrack_v3.diagnostics import DiagnosticWorld, Recorder
 
 from scripts.v2.evaluate_v2 import scenario_configs
-from scripts.v3.registry import ROOT, write_new
+from scripts.v3.circuit_io import ROOT, write_new
 
 DEV = ROOT / "configs/v3/circuit_dev.yaml"
 

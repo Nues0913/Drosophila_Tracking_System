@@ -23,7 +23,7 @@ from flytrack_v3.circuit import (
 )
 from flytrack_v3.narrow import NarrowInference
 
-from scripts.v3.registry import ROOT, write_new
+from scripts.v3.circuit_io import ROOT, write_new
 
 REGISTRY = ROOT / "configs/v3/backbones.json"
 

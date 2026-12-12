@@ -5,7 +5,14 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from scripts.v3.circuit_exchange import ARMS, Parallel, check_pairing, coefficient, compare
+from scripts.v3.circuit_exchange import (
+    ARMS,
+    Parallel,
+    check_pairing,
+    coefficient,
+    compare,
+    target_audit,
+)
 
 
 class Actor:
@@ -51,6 +58,26 @@ def test_single_precommitted_fit_only(tmp_path):
     path.write_text("{}")
     with pytest.raises(ValueError, match="registered"):
         coefficient(path, SimpleNamespace(), {})
+
+
+def test_only_earlier_contact_may_stop_at_a_different_physics_substep():
+    times = torch.tensor([[0.04, 0.0], [0.05, 0.10], [0.05, 0.10]], dtype=torch.float64)
+    live = times > 0
+    hit = times == 0.04
+    trace = dict(
+        time=times, live=live, collision=hit, end=hit.clone(), target=times[..., None].clone()
+    )
+    report = target_audit(trace, 3, 0.05)
+    assert report["aligned_pairs"] == 2 and report["target_pose_error"] == 0
+    assert report["unequal_terminal_pairs"] == 2
+    assert report["unequal_terminal_pose_gap"] == pytest.approx(0.01)
+    trace["collision"][0, 0] = False
+    with pytest.raises(ValueError, match="short step"):
+        target_audit(trace, 3, 0.05)
+    trace["collision"][0, 0] = True
+    trace["target"][2, 1] += 0.01
+    with pytest.raises(ValueError, match="equal times"):
+        target_audit(trace, 3, 0.05)
 
 
 def test_effects_use_own_hash_and_deny_incomplete_episodes():

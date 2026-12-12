@@ -107,12 +107,64 @@ def check_pairing(values, arms, live=None):
     return maximum
 
 
+def target_audit(trace, count, dt):
+    """A collision can end one arm several physics substeps before its peers."""
+    live = trace["live"]
+    time_s = trace["time"].double()
+    poses = trace["target"]
+    if (
+        time_s.shape != live.shape
+        or poses.shape[:-1] != live.shape
+        or len(live) % count
+        or not time_s.isfinite().all()
+        or not poses.isfinite().all()
+    ):
+        raise ValueError("invalid target trajectory")
+    end = dt * torch.arange(1, live.shape[1] + 1, dtype=torch.float64)
+    early = live & (time_s < end - 1e-9)
+    if (early & ~(trace["collision"] & trace["end"])).any() or (
+        live & ((time_s > end + 1e-9) | (time_s <= end - dt))
+    ).any():
+        raise ValueError("misaligned clock or nonterminal short step")
+    # Initial poses are checked at reset. Check every subsequent same-time
+    # pair, including pairs still live after the reference arm has stopped.
+    t = time_s.reshape(count, -1)
+    mask = live.reshape(count, -1)
+    xy = poses.reshape(count, -1, poses.shape[-1]).double()
+    same, different, peak, other = 0, 0, 0.0, 0.0
+    for i in range(count):
+        for j in range(i):
+            both = mask[i] & mask[j]
+            simultaneous = (t[i] - t[j]).abs() <= 1e-9
+            gap = (xy[i] - xy[j]).abs().amax(-1)
+            matched = both & simultaneous
+            stopped = both & ~simultaneous
+            same += int(matched.sum())
+            different += int(stopped.sum())
+            if matched.any():
+                peak = max(peak, float(gap[matched].max()))
+            if stopped.any():
+                other = max(other, float(gap[stopped].max()))
+    if not same or peak > 1e-9:
+        raise ValueError(f"external trajectories differ at equal times: {same}, {peak}")
+    return dict(
+        aligned_pairs=same,
+        target_pose_error=peak,
+        unequal_terminal_pairs=different,
+        unequal_terminal_pose_gap=other,
+        short_collision_steps=int(early.sum()),
+    )
+
+
 class PairedRecorder(Recorder):
     def reset(self, mask, seeds):
         obs = super().reset(mask, seeds)
         truth = self.privileged()
-        self.start = {k: check_pairing(truth[k], len(ARMS)) for k in ("target_pose", "agent_pose")}
-        self.observation = {k: check_pairing(x, len(ARMS)) for k, x in obs.items()}
+        self.start = {
+            k: check_pairing(truth[k], len(self.actor.actors))
+            for k in ("target_pose", "agent_pose")
+        }
+        self.observation = {k: check_pairing(x, len(self.actor.actors)) for k, x in obs.items()}
         return obs
 
     def step(self, action):
@@ -123,10 +175,10 @@ class PairedRecorder(Recorder):
 
 def compare(records, seeds, identities):
     n = len(seeds)
-    if len(records) != len(ARMS) * n:
+    if not n or len(identities) < 4 or len(records) != len(identities) * n:
         raise ValueError("missing episodes")
     effects = {}
-    for i, name in enumerate(ARMS):
+    for i, name in enumerate(identities):
         part = records[i * n : (i + 1) * n]
         if [r["episode_seed"] for r in part] != seeds:
             raise ValueError("unpaired seeds")
@@ -146,7 +198,6 @@ def compare(records, seeds, identities):
 @torch.no_grad()
 def run(args):
     torch.set_num_threads(1)
-    cfg, _ = settings()
     n, seed, offset = 32, 1, 16000
     start = time.monotonic()
     if len(args.revision) != 40 or set(args.revision) - set("0123456789abcdef"):
@@ -163,12 +214,10 @@ def run(args):
     replacement = coefficient(args.capacity, base, source)
     for k in ("coefficient", "both"):
         circuits[k].policy.readout.speed_weight[1].copy_(replacement[1])
-    actors = []
     before = {}
     for k, c in circuits.items():
         check_anatomy(c.policy)
         before[k] = identity(c.policy)
-        actors.append(CircuitActor(c))
     if (
         before["parent"]["core"] != before["coefficient"]["core"]
         or before["core"]["core"] != before["both"]["core"]
@@ -177,30 +226,55 @@ def run(args):
         or len({v["artifact"] for v in before.values()}) != len(ARMS)
     ):
         raise ValueError("factorial design is incomplete")
+
+    def restore(c):
+        c.policy.readout.speed_weight.copy_(saved)
+        if frozen_fingerprint(c.policy) != initial["frozen"]:
+            raise ValueError("failed coefficient restoration")
+
+    return closed_loop(
+        args,
+        circuits,
+        n,
+        seed,
+        offset,
+        start,
+        restore,
+        source["vectors"],
+        dict(capacity=CAPACITY, coefficient_restored=True),
+    )
+
+
+@torch.no_grad()
+def closed_loop(args, circuits, n, seed, offset, start, restore, vectors, description):
+    cfg, _ = settings()
+    base = circuits["parent"]
+    count = len(circuits)
+    before = {name: identity(c.policy) for name, c in circuits.items()}
+    initial = before["parent"]
+    actors = [CircuitActor(c) for c in circuits.values()]
     rows = [
         dict(scenario=name, noise_scale=cfg["noise_scale"] if name == "noise" else None)
         for name in cfg["scenarios"]
         for _ in range(n)
     ]
     seeds = episode_numbers(cfg, "mechanism", seed, offset, n) * len(cfg["scenarios"])
-    labels = [row["scenario"] for row in rows] * len(ARMS)
+    labels = [row["scenario"] for row in rows] * count
     sim = simulation(base.contract, args.world, args.motion, labels, base.policy.log_std.device)
     actor = Parallel(actors)
     recorder = PairedRecorder(sim, actor)
     args.out.mkdir(parents=True, exist_ok=False)
     with MatchedInference() as mode:
-        result = run_episodes(recorder, actor, seeds * len(ARMS), 1200, snapshot_step=0)
-    if not mode.calls or check_pairing(torch.tensor(result.snapshot_xy), len(ARMS)):
+        result = run_episodes(recorder, actor, seeds * count, 1200, snapshot_step=0)
+    if not mode.calls or check_pairing(torch.tensor(result.snapshot_xy), count):
         raise ValueError("unexpected start or reduction")
     for key, c in circuits.items():
         if identity(c.policy) != before[key]:
             raise ValueError("policy drift during intervention")
-        c.policy.readout.speed_weight.copy_(saved)
-        if frozen_fingerprint(c.policy) != initial["frozen"]:
-            raise ValueError("failed coefficient restoration")
+        restore(c)
     records = to_records(
         result,
-        rows * len(ARMS),
+        rows * count,
         run_id="mechanism",
         variant="VO2-intervention",
         train_seed=seed,
@@ -211,7 +285,7 @@ def run(args):
     )
     trace = recorder.finish(records)
     live = trace["live"]
-    deviation = check_pairing(trace["target"], len(ARMS), live)
+    trajectory = target_audit(trace, count, base.contract.control_dt)
     for i, r in enumerate(records):
         r["command_m_s"] = float(trace["command"][i, live[i], 0].double().mean())
     effects = compare(records, seeds, before)
@@ -225,17 +299,16 @@ def run(args):
         n=n,
         revision=args.revision,
         parent=base.parent_digest,
-        vectors=source["vectors"],
+        vectors=vectors,
         intervention_only=True,
-        capacity=CAPACITY,
         arms=before,
         command_order=list(SPEED),
         world=args.world,
         motion=args.motion,
         start_error=recorder.start,
         observation_error=recorder.observation,
-        target_pose_error=deviation,
-        coefficient_restored=True,
+        **trajectory,
+        **description,
         episodes=file_sha256(path),
         summation=type(mode).__name__,
         multiplications=mode.calls,

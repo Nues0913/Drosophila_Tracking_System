@@ -40,6 +40,10 @@ def export_bundle(backbone, head, out):
         "spec_version": "v3",
         "schema_version": 1,
         "variant": policy.variant[:-1] + "3",
+        "provenance": {
+            "train_seed": policy.config.init_seed,
+            "readout_seed": json.loads((head / "model_card.json").read_text())["settings"]["seed"],
+        },
         "base_manifest": parent_hash,
         "head_card": sha256(out / "readout/model_card.json"),
         "sensor_contract": policy.contract.sha256(),
@@ -67,6 +71,9 @@ def load_bundle(folder, device="cpu"):
     if (
         card["sensor_contract"] != policy.contract.sha256()
         or card["variant"] != policy.variant[:-1] + "3"
+        or card.get("provenance", {}).get("train_seed") != policy.config.init_seed
+        or card["provenance"]["readout_seed"]
+        != json.loads((folder / "readout/model_card.json").read_text())["settings"]["seed"]
     ):
         raise ValueError("inconsistent V3 sensor contract or variant")
     head = load_head(folder / "readout", parent_hash)

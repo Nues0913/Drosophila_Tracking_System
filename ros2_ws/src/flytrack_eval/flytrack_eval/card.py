@@ -1,8 +1,7 @@
 """Read the variant and training seed the evaluator labels its episodes with (#140).
 
-A v1 card is schema 1 with ``metadata.seed``; a v2 card is schema 4 with ``spec_version: "v2"``
-and ``provenance.train_seed`` (docs/v2/interfaces.md section 7). No ROS import, so the rule is
-testable on its own.
+V1 uses metadata.seed. V2 and V3 use provenance.train_seed for the parent training
+chain. The V3 readout seed is a separate hyperparameter, never the pairing unit.
 """
 
 from __future__ import annotations
@@ -16,7 +15,12 @@ def card_identity(card) -> tuple[str, int]:
     """(variant, training seed) of a model card; ValueError for anything else."""
     if not isinstance(card, dict):
         raise ValueError("Evaluator artifact has an unsupported model card")
-    if card.get("spec_version") == "v2":
+    if card.get("spec_version") == "v3":
+        variants = tuple(v[:-1] + "3" for v in V2_VARIANTS)
+        if card.get("schema_version") != 1 or card.get("variant") not in variants:
+            raise ValueError("Evaluator artifact has an unsupported model card")
+        seed = card.get("provenance", {}).get("train_seed")
+    elif card.get("spec_version") == "v2":
         if card.get("schema_version") != 4 or card.get("variant") not in V2_VARIANTS:
             raise ValueError("Evaluator artifact has an unsupported model card")
         seed = card.get("provenance", {}).get("train_seed")

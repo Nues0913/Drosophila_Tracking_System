@@ -44,3 +44,16 @@ def test_v2_card_reads_provenance_train_seed():
 def test_other_cards_are_refused(card):
     with pytest.raises(ValueError):
         card_identity(card)
+
+
+def test_v3_card_labels_by_training_chain_not_readout_rng():
+    card = {
+        "schema_version": 1,
+        "spec_version": "v3",
+        "variant": "VO3",
+        "provenance": {"train_seed": 2, "readout_seed": 301},
+    }
+    assert card_identity(card) == ("VO3", 2)
+    for bad in [{"variant": "VO2"}, {"schema_version": 4}, {"provenance": {"readout_seed": 301}}]:
+        with pytest.raises(ValueError):
+            card_identity({**card, **bad})

@@ -52,3 +52,21 @@ def test_only_teacher_turn_precision_changes():
         mu.grad = None
     with pytest.raises(ValueError):
         Fit(turn_scale="other")
+
+
+def test_robustness_only_changes_large_visible_residuals_and_holds_hidden_labels():
+    mu = torch.tensor([[0.1, 0.3], [1.5, -1.5], [1.5, -1.5]], requires_grad=True)
+    log_std = torch.tensor([0.5, 0.5]).log().requires_grad_()
+    y = torch.zeros_like(mu, requires_grad=True)
+    args = (mu, y, log_std, "inherited", -0.5)
+    original = imitation_nll(*args)
+    cost = imitation_nll(*args, robust_mask=torch.tensor([True, True, False]))
+    torch.testing.assert_close(cost[[0, 2]], original[[0, 2]])
+    assert cost[1] < original[1]
+    cost.sum().backward()
+    torch.testing.assert_close(mu.grad, torch.tensor([[0.4, 1.2], [2.0, -2.0], [6.0, -6.0]]))
+    assert y.grad is None and log_std.grad is None
+    with pytest.raises(ValueError):
+        imitation_nll(*args, robust_mask=torch.ones(3))
+    with pytest.raises(ValueError):
+        Fit(visible_huber=0.7)

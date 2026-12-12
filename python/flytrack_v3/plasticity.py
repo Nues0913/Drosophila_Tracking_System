@@ -39,6 +39,7 @@ class Fit:
     activity: float = ACTIVITY
     visible_kl: float = 0.0
     turn_scale: str = "inherited"
+    visible_huber: float = 0.0
 
     def __post_init__(self):
         if (
@@ -61,11 +62,12 @@ class Fit:
             or self.activity != ACTIVITY
             or not 0 <= self.visible_kl <= 128
             or self.turn_scale not in ("inherited", "initial")
+            or self.visible_huber not in (0.0, 1.0)
         ):
             raise ValueError("invalid plasticity settings")
 
 
-def imitation_nll(latent, truth, log_std, scale, initial):
+def imitation_nll(latent, truth, log_std, scale, initial, *, robust_mask=None):
     """Vary only the teacher's turn precision. Leave the actor and its KL untouched."""
     if log_std.shape != (2,) or latent.shape != truth.shape or latent.shape[-1] != 2:
         raise ValueError("expected speed and turn pairs")
@@ -75,7 +77,13 @@ def imitation_nll(latent, truth, log_std, scale, initial):
     elif scale != "inherited":
         raise ValueError("unknown teacher turn scale")
     z = (latent - truth.detach()) * (-std).exp()
-    return (0.5 * z.square() + std + 0.5 * math.log(2 * math.pi)).sum(-1)
+    cost = 0.5 * z.square()
+    if robust_mask is not None:
+        if robust_mask.shape != z.shape[:-1] or robust_mask.dtype != torch.bool:
+            raise ValueError("expected a boolean training mask")
+        bounded = nn.functional.huber_loss(z, torch.zeros_like(z), reduction="none", delta=1.0)
+        cost = torch.where(robust_mask[..., None], bounded, cost)
+    return (cost + std + 0.5 * math.log(2 * math.pi)).sum(-1)
 
 
 def visible_kl(latent, reference, log_std, live, occluded):
@@ -162,6 +170,17 @@ class Plasticity:
         )
         count = live.sum().clamp_min(1)
         teacher = torch.where(live, nll, 0.0).sum() / count
+        supervised = teacher
+        if cfg.visible_huber:
+            robust = imitation_nll(
+                latent,
+                truth,
+                self.p.log_std,
+                cfg.turn_scale,
+                self.p.config.log_std_init,
+                robust_mask=live & ~batch["occluded"][:, cfg.burn :],
+            )
+            supervised = torch.where(live, robust, 0.0).sum() / count
         penalty = cfg.activity * torch.where(live, activity, 0.0).sum() / count
         retention = latent.new_zeros(())
         if cfg.visible_kl:
@@ -172,7 +191,7 @@ class Plasticity:
                 live,
                 batch["occluded"][:, cfg.burn :],
             )
-        loss = teacher + penalty + cfg.pair_weight * pair + cfg.visible_kl * retention
+        loss = supervised + penalty + cfg.pair_weight * pair + cfg.visible_kl * retention
         loss.backward()
         core = self.p.core
         # Per-path chemical offsets and generic gains would otherwise duplicate the same DOF.
@@ -197,6 +216,7 @@ class Plasticity:
                 pair.detach(),
                 mask.sum().float(),
                 retention.detach(),
+                supervised.detach(),
             )
         )
 

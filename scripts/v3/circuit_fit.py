@@ -29,6 +29,7 @@ METRICS = (
     "pair",
     "pair_steps",
     "visible_kl",
+    "supervised_cost",
 )
 
 

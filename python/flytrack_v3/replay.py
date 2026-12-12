@@ -17,6 +17,11 @@ class ReplayActor:
         if torch.device(device).type != "cuda":
             raise ValueError("policy replay requires CUDA")
         if self.graph is None:
+            # V2 holds these constants outside the module buffers. The usual
+            # sense() copies them to CUDA each step, which capture forbids.
+            encoder = self.actor.policy.encoder
+            if encoder.channel_fractions is not None:
+                encoder.channel_fractions = encoder.channel_fractions.to(device)
             self.actor.reset(batch, device)
             self.batch = batch
             self.mask = torch.ones(batch, dtype=torch.bool, device=device)

@@ -210,8 +210,9 @@ def formal_rows(db, seal):
         refs = identity(db, seal, variant, seed)
         rows, meta = check_file(db, variant, seed, world, motion, refs, "formal")
         for r in rows:
-            # Read the contact history above, but keep only the statistics for the cohort.
-            r.pop("precontact", None)
+            # The paired wind analysis still needs the final second of contact history.
+            if world != "wind" or r["scenario"] != "occlusion" or r["analysis"] != "main":
+                r.pop("precontact", None)
             r.pop("tracked_bits")
         records.extend(rows)
         costs.append(

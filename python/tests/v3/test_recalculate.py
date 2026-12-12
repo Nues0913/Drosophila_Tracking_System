@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 from flytrack_v3.train import sha256
 
+from scripts.v3 import recalculate
 from scripts.v3.evaluate import CONFIG, protocol_files
 from scripts.v3.recalculate import (
     check_file,
@@ -92,6 +93,47 @@ def test_small_complete_study_includes_both_controls_and_noise_levels():
     assert result["E1"]["VO3"]["wander"]["matched"] == 10
     assert not result["E1"]["VO3"]["meets_gate"]
     json.dumps(result, allow_nan=False)
+
+
+def test_formal_loader_keeps_contact_diagnostics_through_aggregation(monkeypatch):
+    cfg, _ = protocol_files()
+    cfg["episodes_per_cell"] = 1
+    cfg["statistics"]["bootstrap_resamples"] = 100
+    for k in ("primary", "sensitivity", "speed_clamp", "window_ablation", "episodes"):
+        cfg["formal"][k] //= 100
+
+    def fake_cell(db, variant, seed, world, motion, models, split):
+        identity = dict(variant=variant, train_seed=seed, world=world, motion=motion)
+        rows = []
+        for fields in episode_order(cfg, variant, seed, world, split):
+            r = synthetic(dict(identity, **fields))
+            if variant == "VO2" and r["scenario"] == "occlusion" and r["analysis"] == "main":
+                r.update(
+                    success=False,
+                    collision=True,
+                    contact="target",
+                    contact_phase="after",
+                    precontact=dict(
+                        command=[[0.1, 0.0]] * 20,
+                        applied=[[0.2, 0.0]] * 20,
+                        d=[0.34] * 20,
+                        bearing=[0.0] * 20,
+                        closing=[0.25] * 20,
+                        outward=[-0.05] * 20,
+                        valid=[[1, 1, 1, 1]] * 20,
+                    ),
+                )
+            rows.append(r)
+        return rows, dict(identity, seconds=1, peak_mib=1, throughput=1, episodes="digest")
+
+    monkeypatch.setattr(recalculate, "identity", lambda *args: ["a" * 64, "b" * 64])
+    monkeypatch.setattr(recalculate, "check_file", fake_cell)
+    rows, costs = recalculate.formal_rows(SimpleNamespace(cfg=cfg), {})
+    assert len(costs) == 145
+    assert all("tracked_bits" not in r for r in rows)
+    diag = registered_tests(rows, cfg)["descriptive_wind_occlusion"]["all"]
+    assert diag["contacts"]["VO2"]["classes"]["target"]["above_requested_speed"] == 10
+    assert diag["transition"]["VO2"]["recovered_from_contact"] == 10
 
 
 def test_check_file_refuses_wrong_stage_model_even_when_file_digest_matches(tmp_path):

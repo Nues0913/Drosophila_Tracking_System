@@ -15,6 +15,7 @@ from statistics import mean
 
 from flytrack_v3.assessment import attribution, descriptive, speed_test, validate_trace
 from flytrack_v3.batch import blocks
+from flytrack_v3.failures import summarize
 from flytrack_v3.gates import primary_matrix
 from flytrack_v3.train import sha256
 
@@ -290,6 +291,7 @@ def registered_tests(rows, cfg):
         primary=tests,
         E1=interventions,
         A3=speed,
+        descriptive_wind_occlusion=summarize(rows, cfg),
         overall=describe(main, ["variant"]),
         world_scenario=describe(main, ["variant", "world", "scenario"]),
         seed_world_scenario=describe(main, ["variant", "train_seed", "world", "scenario"]),

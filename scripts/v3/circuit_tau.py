@@ -41,9 +41,10 @@ def adam_bound(rates, betas):
 def budget(state, card):
     ident = state["identity"]
     opt = state["optimizer"]
-    if len(opt["param_groups"]) != 3:
-        raise ValueError("require the three ordered plastic groups")
-    group = opt["param_groups"][2]
+    only = ident.get("fit", {}).get("coordinates") == "tau"
+    if len(opt["param_groups"]) != (1 if only else 3):
+        raise ValueError("require the registered ordered plastic groups")
+    group = opt["param_groups"][-1]
     (index,) = group["params"]
     item = opt["state"][index]
     if (

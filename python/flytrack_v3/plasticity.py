@@ -40,6 +40,8 @@ class Fit:
     visible_kl: float = 0.0
     turn_scale: str = "inherited"
     visible_huber: float = 0.0
+    coordinates: str = "vectors"
+    join_blocks: int = 1
 
     def __post_init__(self):
         if (
@@ -63,6 +65,13 @@ class Fit:
             or not 0 <= self.visible_kl <= 128
             or self.turn_scale not in ("inherited", "initial")
             or self.visible_huber not in (0.0, 1.0)
+            or self.coordinates not in ("vectors", "tau")
+            or (
+                self.coordinates == "tau"
+                and (self.chemical_factor or not self.tau_factor or self.row_cap)
+            )
+            or type(self.join_blocks) is not int
+            or self.join_blocks not in (1, 3)
         ):
             raise ValueError("invalid plasticity settings")
 
@@ -140,7 +149,8 @@ class Plasticity:
         if set(self.params) != set(PLASTIC):
             raise ValueError("missing parameters")
         self.origin = {k: x.detach().clone() for k, x in self.params.items()}
-        factors = dict(zip(PLASTIC, (1.0, cfg.chemical_factor, cfg.tau_factor), strict=True))
+        generic = 0.0 if cfg.coordinates == "tau" else 1.0
+        factors = dict(zip(PLASTIC, (generic, cfg.chemical_factor, cfg.tau_factor), strict=True))
         groups = []
         for k in PLASTIC:
             if factors[k]:
@@ -195,7 +205,8 @@ class Plasticity:
         loss.backward()
         core = self.p.core
         # Per-path chemical offsets and generic gains would otherwise duplicate the same DOF.
-        core.gain_theta.grad.index_fill_(0, core.plastic_index, 0.0)
+        if core.gain_theta.requires_grad:
+            core.gain_theta.grad.index_fill_(0, core.plastic_index, 0.0)
         norms = [
             torch.linalg.vector_norm(t.grad) if t.grad is not None else loss.new_zeros(())
             for t in (self.params[k] for k in PLASTIC)
@@ -236,6 +247,12 @@ class Plasticity:
             raise ValueError("frozen parameter changed")
         core = self.p.core
         idx = core.plastic_index
+        if self.cfg.coordinates == "tau" and any(
+            x.grad is not None or x.requires_grad or not torch.equal(x, self.origin[k])
+            for k, x in self.params.items()
+            if k != PLASTIC[2]
+        ):
+            raise ValueError("time-constant study altered another parameter")
         if not torch.equal(core.gain_theta[idx], self.origin[PLASTIC[0]][idx]):
             raise ValueError("chemical gain updated twice")
         for name, param in self.p.named_parameters():
@@ -274,5 +291,5 @@ class Plasticity:
             tau_s=[float(tau.min()), float(tau.max())],
             gain=[float(g.min()), float(g.max())],
             effective_coordinates=sum(p.numel() for p in self.params.values() if p.requires_grad)
-            - idx.numel(),
+            - (idx.numel() if core.gain_theta.requires_grad else 0),
         )

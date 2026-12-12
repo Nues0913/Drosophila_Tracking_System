@@ -274,6 +274,68 @@ def training_set(circuit, folders, device):
     return batch, manifests
 
 
+def join_history(data, count):
+    """Join consecutive recorded chunks from the same row, never a new episode.
+
+    A row ending mid-window has zero padding after termination. Its remaining
+    real observations retain their original mask and teacher assignment.
+    """
+    if count == 1:
+        return data
+    if count != 3:
+        raise ValueError("unexpected history length")
+    row, block = data["row"], data["block"]
+    n, length = data["live"].shape
+    if (
+        not n
+        or row.shape != (n,)
+        or block.shape != (n,)
+        or data["world"].shape != (n,)
+        or row.dtype != torch.long
+        or block.dtype != torch.long
+        or data["live"].dtype != torch.bool
+        or row.min() < 0
+        or block.min() < 0
+        or not data["live"][:, 0].all()
+    ):
+        raise ValueError("invalid history row")
+    width = int(block.max()) + count
+    ids = row * width + block
+    if len(ids.unique()) != n:
+        raise ValueError("duplicate history block")
+    lookup = row.new_full(((int(row.max()) + 1) * width,), -1)
+    lookup[ids] = torch.arange(n, device=row.device)
+    prior = lookup[ids[block > 0] - 1]
+    if (prior < 0).any() or not data["live"][prior, -1].all():
+        raise ValueError("gap or restart in training history")
+    if not torch.equal(data["world"][prior], data["world"][block > 0]):
+        raise ValueError("joined history crosses worlds")
+    first = (block % count == 0).nonzero().flatten()
+    positions = lookup[ids[first, None] + torch.arange(count, device=row.device)]
+    exists = positions >= 0
+    if int(exists.sum()) != n:
+        raise ValueError("lost history block")
+    safe = positions.clamp_min(0)
+    joined = dict(
+        row=row[first],
+        block=block[first] // count,
+        world=data["world"][first],
+        initial=data["initial"][first],
+    )
+    for k, v in data.items():
+        if k in joined:
+            continue
+        if v.shape[:2] != (n, length):
+            raise ValueError("unaligned training field")
+        part = v[safe]
+        part[~exists] = 0
+        joined[k] = part.flatten(1, 2)
+    live = joined["live"]
+    if (live[:, 1:] & ~live[:, :-1]).any() or live.sum() != data["live"].sum():
+        raise ValueError("padding changed the training horizon")
+    return joined
+
+
 def target(batch, gap=0.94, risk=1.0, teacher="radial"):
     """Supervisory signals only. All sensor inputs to the policy come from batch['code']."""
     if not (0.45 <= gap <= 1.5 and math.isfinite(risk) and 0 <= risk <= 10):

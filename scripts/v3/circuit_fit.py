@@ -15,7 +15,7 @@ from flytrack_v3.ordered import OrderedInference
 from flytrack_v3.plasticity import Plasticity
 from flytrack_v3.stability import quiet
 
-from scripts.v3.circuit_data import target, training_set
+from scripts.v3.circuit_data import join_history, target, training_set
 from scripts.v3.circuit_history import reference
 from scripts.v3.circuit_io import read, save_state, write_new
 from scripts.v3.circuit_world import DEV
@@ -216,6 +216,9 @@ def fit(circuit, folders, out, config, updates, save_every, revision, *, resume=
     policy = learner.p
     device = learner.device
     data, inputs = training_set(circuit, folders, device)
+    if config.coordinates == "tau" and start is not None:
+        raise ValueError("time-constant study requires the original frozen gains")
+    data = join_history(data, config.join_blocks)
     initial_peak = None
     if config.visible_kl:
         # The parent must run its own full history before loading any student.
@@ -231,7 +234,7 @@ def fit(circuit, folders, out, config, updates, save_every, revision, *, resume=
             raise ValueError("unverified warm start")
     if (
         set(m["world"] for m in inputs) != {"wind", "v1compat"}
-        or inputs[0]["chunk"] - config.burn < 64
+        or data["live"].shape[1] - config.burn < 64
         or config.burn % 16
         or any(m["chunk"] % 16 for m in inputs)
     ):
@@ -254,7 +257,7 @@ def fit(circuit, folders, out, config, updates, save_every, revision, *, resume=
         reference=circuit.initial_dynamics if config.visible_kl else None,
         frozen=learner.frozen,
         data=[m["sha256"] for m in inputs],
-        chunk=inputs[0]["chunk"],
+        chunk=data["live"].shape[1],
         samples=sum(m["samples"] for m in inputs),
         fit=asdict(config),
         device=device.type,

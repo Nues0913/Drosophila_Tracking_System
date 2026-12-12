@@ -55,3 +55,47 @@ def test_bad_members_or_inconsistent_archive_fail(tmp_path):
     with pytest.raises(ValueError, match="extra"):
         verify_archive(data, dict(spec, files={}), tmp_path)
     assert not (tmp_path / "row/a").exists()
+
+
+def test_batch_must_be_read_back_before_receipts_are_marked(tmp_path, monkeypatch):
+    import shutil
+    from pathlib import Path
+
+    from scripts.v3 import sync_results as sync
+
+    root = tmp_path / "local"
+    store = Publisher(root, "a" * 64)
+    client = sync.Transfer.__new__(sync.Transfer)
+    client.local = root
+    client.receipts = store.out
+    client.drive = str(tmp_path / "drive")
+    client.digest = store.expected
+    events = {}
+    for name in ("A", "B"):
+        folder = root / name
+        write_new(folder / "row.json", {"name": name})
+        item = store.publish(folder, "formal")
+        receipt = store.out / (name + ".json")
+        events[name] = (sha256(receipt), item["archives"][0]["size"])
+    calls = []
+
+    def mock(args, timeout):
+        assert args[:2] == ["rclone", "copy"]
+        source, dest = map(Path, args[2:4])
+        dest.mkdir(parents=True, exist_ok=True)
+        for src in source.iterdir():
+            shutil.copyfile(src, dest / src.name)
+        calls.append(args)
+        if len(calls) == 2:
+            (dest / "B.zip").write_bytes(b"changed")
+
+    monkeypatch.setattr(sync, "command", mock)
+    with pytest.raises(ValueError, match="archive readback"):
+        client.sync_batch(events)
+    assert not (root / "verified").exists()
+    client.sync_batch(events)
+    client.sync_batch(events)
+    assert len(calls) == 4
+    assert all(
+        read_file.is_file() for read_file in [root / "verified/A.json", root / "verified/B.json"]
+    )

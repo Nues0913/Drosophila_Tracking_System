@@ -15,6 +15,7 @@ import subprocess
 import tempfile
 import time
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path, PurePosixPath
 
 from flytrack_v3.train import sha256
@@ -277,35 +278,119 @@ class Transfer:
                 if sha256(target) != sha256(path):
                     raise ValueError("local readback mismatch")
 
-    def sync(self, key, digest, size):
-        marker = self.local / "verified" / (key + ".json")
-        if marker.exists():
-            if (
-                read(marker)["receipt"] != digest
-                or sha256(self.receipts / (key + ".json")) != digest
-            ):
+    def sync_batch(self, events):
+        """Copy closed checkpoint files first, then verify a whole receipt batch in two calls."""
+        groups = {}
+        items = {}
+        for key, (digest, _size) in events.items():
+            marker = self.local / "verified" / (key + ".json")
+            record = self.receipts / (key + ".json")
+            if sha256(record) != digest:
                 raise ValueError("verified receipt was replaced")
+            if marker.exists():
+                if read(marker)["receipt"] != digest:
+                    raise ValueError("wrong receipt history")
+                continue
+            receipt = read(record)
+            sent = {}
+            if receipt["kind"] == "fit":
+                folder = self.training_path(receipt)
+                p = receipt["progress"]
+                path = folder / "head/checkpoint.pt"
+                dest = f"{folder.relative_to(self.local)}/{p['step']}/checkpoint.pt"
+                if sha256(path) != p["checkpoint"]:
+                    raise ValueError("checkpoint changed before upload")
+                proof = self.local / "readbacks" / (key + ".json")
+                evidence = dict(receipt=digest, remote=dest, checkpoint=p["checkpoint"])
+                if not proof.exists():
+                    self.send(path, dest)
+                    write_new(proof, evidence)
+                    print("CHECKPOINT", dest, p["optimizer_seed"], p["checkpoint"], flush=True)
+                if (
+                    read(proof) != evidence
+                    or sha256(path.with_suffix(".pt.readback")) != p["checkpoint"]
+                ):
+                    raise ValueError("changed direct readback")
+                sent[dest] = p["checkpoint"]
+            for unit in receipt["archives"]:
+                name = unit["name"]
+                items[name] = unit["sha256"]
+                sent["receipts/" + name] = unit["sha256"]
+            items[record.name] = digest
+            groups[key] = (marker, dict(receipt=digest, stored=sent, protocol=self.digest))
+        if not items:
             return
-        receipt = self.stage(key, digest, size)
-        sent = {}
-        if receipt["kind"] == "fit":
-            folder = self.training_path(receipt)
-            p = receipt["progress"]
-            path = folder / "head/checkpoint.pt"
-            dest = f"{folder.relative_to(self.local)}/{p['step']}/checkpoint.pt"
-            self.send(path, dest)
-            sent[dest] = sha256(path)
-            print("CHECKPOINT", dest, p["optimizer_seed"], p["checkpoint"], flush=True)
-        for unit in receipt["archives"]:
-            name = unit["name"]
-            self.send(self.receipts / name, "receipts/" + name)
-            sent["receipts/" + name] = unit["sha256"]
-        self.send(self.receipts / (key + ".json"), "receipts/" + key + ".json")
-        write_new(marker, dict(receipt=digest, stored=sent, protocol=self.digest))
-        print("VERIFIED", key, digest, flush=True)
+        with tempfile.TemporaryDirectory(dir=self.local) as td:
+            path = Path(td)
+            # A private hard-link tree avoids re-uploading unrelated receipts and timeouts
+            # when a long study has a large collection of previously checked trajectories.
+            batch = path / "upload"
+            batch.mkdir()
+            for name, digest in items.items():
+                src = self.receipts / name
+                if sha256(src) != digest:
+                    raise ValueError("archive changed after local check")
+                os.link(src, batch / name)
+            listing = path / "files"
+            listing.write_text("".join(name + "\n" for name in items))
+            remote = f"{self.drive}/receipts"
+            shared = [
+                "--tpslimit",
+                "4",
+                "--low-level-retries",
+                "9",
+                "--retries",
+                "2",
+                "--retries-sleep",
+                "25s",
+                "--log-level",
+                "ERROR",
+                "--transfers",
+                "2",
+                "--checkers",
+                "2",
+            ]
+            command(
+                [
+                    "rclone",
+                    "copy",
+                    str(batch),
+                    remote,
+                    "--immutable",
+                    "--checksum",
+                    "--drive-chunk-size",
+                    "64M",
+                    *shared,
+                ],
+                timeout=900,
+            )
+            command(
+                [
+                    "rclone",
+                    "copy",
+                    remote,
+                    str(path / "return"),
+                    "--files-from-raw",
+                    str(listing),
+                    *shared,
+                ],
+                timeout=900,
+            )
+            for name, digest in items.items():
+                output = path / "return" / name
+                if not output.is_file() or sha256(output) != digest:
+                    raise ValueError("archive readback failed")
+            for key, (marker, data) in groups.items():
+                write_new(marker, data)
+                print("VERIFIED", key, data["receipt"], flush=True)
 
     def follow(self, follow, only_local):
+        with ThreadPoolExecutor(max_workers=1) as uploader:
+            return self._follow(follow, only_local, uploader)
+
+    def _follow(self, follow, only_local, uploader):
         retries = 0
+        sending = None
         while True:
             try:
                 with tempfile.TemporaryDirectory(dir=self.local) as td:
@@ -314,29 +399,43 @@ class Transfer:
                     log = tmp.read_text()
                     tmp.replace(self.logs / (self.job + ".log"))
                 events = published(log)
-                pending = [
-                    k for k in events if not (self.local / "verified" / (k + ".json")).exists()
-                ]
-                for key in pending:
-                    self.stage(key, *events[key])
-                if not only_local:
-                    for key, pair in events.items():
-                        self.sync(key, *pair)
-                if "Traceback (most recent call last)" in log:
-                    raise ValueError("inspect failed remote worker")
+                for key, (digest, size) in events.items():
+                    if key not in self.validated:
+                        marker = self.local / "verified" / (key + ".json")
+                        if marker.exists():
+                            if (
+                                read(marker)["receipt"] != digest
+                                or sha256(self.receipts / (key + ".json")) != digest
+                            ):
+                                raise ValueError("wrong receipt history")
+                            self.validated.add(key)
+                        else:
+                            self.stage(key, digest, size)
+                failed = "Traceback (most recent call last)" in log
                 done = any(line.startswith("FINISHED ") for line in log.splitlines())
-                if done or not follow:
-                    if done and not only_local:
-                        self.send(self.logs / (self.job + ".log"), "jobs/" + self.job + ".log")
+                stopping = failed or done or not follow
+                if sending and (stopping or sending.done()):
+                    previous, sending = sending, None
+                    previous.result()
+                    retries = 0
+                if not only_local and sending is None:
+                    if stopping:
+                        self.sync_batch(events)
+                        if done:
+                            self.send(self.logs / (self.job + ".log"), "jobs/" + self.job + ".log")
+                    elif events:
+                        sending = uploader.submit(self.sync_batch, events)
+                if failed:
+                    raise ValueError("inspect failed remote worker")
+                if stopping:
                     print("COMPLETE" if done else "SNAPSHOT", self.job, len(events), flush=True)
                     return
-                retries = 0
             except RuntimeError as exc:
                 if not follow or retries >= 8:
                     raise
                 retries += 1
                 print("RETRY", retries, str(exc), flush=True)
-            time.sleep(45 if not retries else min(180, 30 * retries))
+            time.sleep(45 if not retries else min(100, 30 * retries))
 
 
 def main():

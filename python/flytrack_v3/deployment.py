@@ -1,4 +1,4 @@
-"""Portable, checksummed V3 speed-head bundles and the ROS-independent runtime adapter."""
+"""Portable, checksummed V3 readout bundles and the ROS-independent runtime adapter."""
 
 from __future__ import annotations
 
@@ -11,14 +11,30 @@ from flytrack_v2.model import GRUPolicyV2, load_policy
 from torch import nn
 
 from .actor import WIDTH, TransferActor, bilateral_indices
+from .distill import load_joint
+from .joint import TAUS, JointActor, JointHead, paired_nodes
+from .joint import WIDTH as JOINT_WIDTH
 from .train import load_head, sha256
+
+
+def _load_readout(folder, backbone, kind):
+    if kind == "speed":
+        return load_head(folder, backbone)
+    if kind == "joint":
+        return load_joint(folder, backbone)
+    raise ValueError("unrecognized V3 readout")
 
 
 def export_bundle(backbone, head, out):
     """Only copy the deployment files. Optimizer state and training traces stay local."""
     policy = load_policy(backbone)
     parent_hash = sha256(backbone / "SHA256SUMS")
-    load_head(head, parent_hash)
+    report = json.loads((head / "model_card.json").read_text())
+    kind = "joint" if "hidden" in report["settings"] else "speed"
+    loaded = _load_readout(head, parent_hash, kind)
+    count = sum(p.numel() for p in loaded.parameters())
+    if count != report["parameters"]:
+        raise ValueError("incorrect readout parameter count")
     out.mkdir(parents=True, exist_ok=False)
     (out / "base").mkdir()
     (out / "readout").mkdir()
@@ -39,6 +55,9 @@ def export_bundle(backbone, head, out):
     card = {
         "spec_version": "v3",
         "schema_version": 1,
+        "readout": kind,
+        "trainable_parameters": count,
+        "frozen_parameters": sum(p.numel() for p in policy.parameters()),
         "variant": policy.variant[:-1] + "3",
         "provenance": {
             "train_seed": policy.config.init_seed,
@@ -76,7 +95,10 @@ def load_bundle(folder, device="cpu"):
         != json.loads((folder / "readout/model_card.json").read_text())["settings"]["seed"]
     ):
         raise ValueError("inconsistent V3 sensor contract or variant")
-    head = load_head(folder / "readout", parent_hash)
+    head = _load_readout(folder / "readout", parent_hash, card.get("readout", "speed"))
+    for key, mod in (("trainable_parameters", head), ("frozen_parameters", policy)):
+        if key in card and card[key] != sum(p.numel() for p in mod.parameters()):
+            raise ValueError(f"inconsistent {key}")
     return RuntimeAdapter(policy, head).to(device).eval(), policy.contract, card
 
 
@@ -86,12 +108,17 @@ class RuntimeAdapter(nn.Module):
     def __init__(self, policy, head):
         super().__init__()
         self.policy, self.head = policy, head
+        self.joint = isinstance(head, JointHead)
         if isinstance(policy, GRUPolicyV2):
             nodes = torch.arange(policy.central_state_size)
             indices = None
         else:
             nodes = torch.tensor(policy.graph.node_ids, dtype=torch.int64)
-            indices = bilateral_indices(policy.graph, "cpu")
+            indices = (
+                paired_nodes(policy, "cpu")
+                if self.joint
+                else bilateral_indices(policy.graph, "cpu")
+            )
         self.register_buffer("node_ids", nodes, persistent=False)
         self.register_buffer("indices", indices, persistent=False)
 
@@ -99,7 +126,10 @@ class RuntimeAdapter(nn.Module):
         return (
             self.policy.initial_sensory_state(batch_size, device),
             self.policy.initial_central_state(batch_size, device),
-            [torch.zeros(batch_size, WIDTH, device=device) for _ in range(2)],
+            [
+                torch.zeros(batch_size, JOINT_WIDTH if self.joint else WIDTH, device=device)
+                for _ in range(len(TAUS) if self.joint else 2)
+            ],
             True,
         )
 
@@ -110,7 +140,7 @@ class RuntimeAdapter(nn.Module):
             valid = obs["valid"]
             obs["valid"] = torch.cat((valid, torch.zeros_like(valid[:, :1])), dim=1)
             obs["wind"] = valid.new_zeros(len(valid), 2)
-        actor = TransferActor(self.policy, self.head)
+        actor = (JointActor if self.joint else TransferActor)(self.policy, self.head)
         actor.indices = self.indices
         actor.sensory, actor.central, actor.history, actor.fresh = state
         action = actor.act(obs, None)

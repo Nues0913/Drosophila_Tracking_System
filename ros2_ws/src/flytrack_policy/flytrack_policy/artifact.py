@@ -1,8 +1,8 @@
 """Dispatch a deployment artifact by model card and preserve the runtime interface.
 
 The V1 loader accepts cards without a spec version. V2 uses schema 4, and V3 schema 1
-bundles verify both the parent V2 policy and the trained speed head. Each runtime owns
-its recurrent state, including the two V3 activity traces.
+bundles verify both the parent V2 policy and the trained readout. Each runtime owns
+its recurrent state, including all V3 activity traces.
 """
 
 from __future__ import annotations

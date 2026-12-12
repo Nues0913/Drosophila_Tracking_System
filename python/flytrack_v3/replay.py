@@ -23,6 +23,10 @@ class ReplayActor:
             if encoder.channel_fractions is not None:
                 encoder.channel_fractions = encoder.channel_fractions.to(device)
             self.actor.reset(batch, device)
+            # initial_central_state reads from this frozen resting voltage when
+            # the graph applies a row mask. Another actor sharing the policy can
+            # refresh its cache at any time, including between two test episodes.
+            self.rest = getattr(self.actor.policy, "_rest_cache", None)
             self.batch = batch
             self.mask = torch.ones(batch, dtype=torch.bool, device=device)
         elif batch != self.batch:

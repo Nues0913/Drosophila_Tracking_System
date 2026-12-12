@@ -53,17 +53,21 @@ def episode_order(cfg, variant, seed, world, split):
 
 
 def check_file(db, variant, seed, world, motion, models, split):
-    cfg = db.cfg
-    source = cfg["source"]["commit"]
     key = f"{split}/{variant}/s{seed}/{world}-{motion}"
     folder = db.require(key, "episodes.jsonl", "manifest.json")
+    return read_cell(folder, db.cfg, db.expected, variant, seed, world, motion, models, split)
+
+
+def read_cell(folder, cfg, expected, variant, seed, world, motion, models, split):
+    """Validate one pair of files. Only check_file supplies study receipt verification."""
+    source = cfg["source"]["commit"]
     path = folder / "episodes.jsonl"
     meta = read(folder / "manifest.json")
     matches(
         meta,
         split=split,
         source=source,
-        protocol=db.expected,
+        protocol=expected,
         variant=variant,
         world=world,
         motion=motion,

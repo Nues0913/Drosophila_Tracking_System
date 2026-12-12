@@ -285,6 +285,10 @@ def prepare(args):
     client = Transfer(args)
     db = Evidence(client.local, args.expected)
     plan = restore_plan(db)
+    if args.with_replay:
+        from scripts.v3.worker_replay import with_replay
+
+        plan = with_replay(db, plan)
     db.complete()
     if args.compact:
         plan = pending_fits(plan, db.cfg["train_seeds"])
@@ -303,6 +307,11 @@ def prepare(args):
     write_new(out / "manifest.json", payload)
     worker = out / "rehydrate.py"
     worker.write_text(inspect.getsource(rehydrate) + f"\nrehydrate('/content', **{payload!r})\n")
+    replay = None
+    if args.with_replay:
+        from scripts.v3.worker_replay import write_script
+
+        replay = write_script(out / "replay.py", client.study, client.job, args.expected)
     continuation = None
     if plan.get("todo"):
         script = out / "continue_transfer.py"
@@ -317,6 +326,7 @@ def prepare(args):
                 sha256=digest,
                 script=sha256(worker),
                 transfer=continuation,
+                replay=replay,
                 parts=len(parts),
                 remaining=plan["remaining"],
                 sealed=plan["sealed"],
@@ -336,5 +346,10 @@ if __name__ == "__main__":
         "--compact",
         action="store_true",
         help="omit traces of completed pairs and emit a resume script",
+    )
+    parser.add_argument(
+        "--with-replay",
+        action="store_true",
+        help="retain both heads and emit a separate VO3 selection replay on worker change",
     )
     prepare(parser.parse_args())

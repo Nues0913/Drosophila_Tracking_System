@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'">
+<title>FlyTrack V3 · 第一輪正式資料</title>
+<style>
+:root{--bg:#f2f4f0;--paper:#fff;--ink:#142d31;--text:#40585b;--line:#d3dedb;--green:#08755f;--red:#b34025;--lost:#aab9c2;--wash:#e7f3ee}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 system-ui,"Noto Sans TC",sans-serif;font-variant-numeric:tabular-nums}
+main{margin:auto;width:min(1150px,94%);padding:44px 0 64px}
+header,section{padding:30px 34px;margin:0 0 20px;background:var(--paper);border:1px solid var(--line);border-radius:14px}
+header{background:var(--ink);color:white;border:0}
+header p{color:#c7e0d7;max-width:68ch}
+.eyebrow{font:700 13px/1.5 ui-monospace,monospace;color:#7be2c0;letter-spacing:.13em}
+h1,h2,h3,p{margin:0}
+h1{font-size:clamp(27px,4vw,41px);line-height:1.35;margin:10px 0 12px;letter-spacing:.015em}
+h2{font-size:22px}h3{font-size:18px;margin:26px 0 6px}
+p,small{color:var(--text)}p{margin-top:8px}small{font-size:14px}
+.stats{display:flex;gap:19px 55px;flex-wrap:wrap;border-top:1px solid #486064;margin-top:24px;padding-top:18px}
+.stats span,.stats b{display:block}.stats b{font-size:28px;line-height:1.4;font-weight:650}
+.stats span{font-size:14px;color:#c7e0d7}
+.controls,.legend,.flags{display:flex;align-items:center;flex-wrap:wrap;gap:12px 18px}
+.controls{padding:18px 0}.controls label{display:flex;flex-direction:column;gap:6px;font-size:14px;flex:1;min-width:124px}
+select,button{border:1px solid #93aaa6;border-radius:7px;background:white;color:var(--ink);font:inherit;font-size:16px;min-height:42px;padding:6px 10px;cursor:pointer}
+select:focus-visible,button:focus-visible{outline:3px solid #cc9a23;outline-offset:3px}
+button{background:var(--wash);border:1px solid transparent;color:var(--green);align-self:flex-end;font-size:14px;font-weight:700;padding-inline:16px}
+button:hover{border-color:var(--green)}
+.legend{font-size:14px;gap:18px;margin-bottom:12px}.legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:7px}
+.note{background:#f3f6f6;padding:12px 15px;border-left:3px solid #729399;margin:10px 0;font-size:14px}
+.wrap{overflow-x:auto;margin:7px 0 12px}
+table{width:100%;border-spacing:0;white-space:nowrap;text-align:right;font-size:14px}
+th,td{padding:12px 10px;border-bottom:1px solid var(--line)}
+th{font-weight:600}thead th{color:var(--text);font-size:13px;background:#f6f9f8}
+tbody tr:hover{background:#f7faf9}
+tr>:first-child{text-align:left}
+tbody tr:first-child>th{color:var(--green)}
+.bar{display:flex;min-width:155px;height:15px;overflow:hidden;background:#e2e8e7;border-radius:4px}.bar i{display:block}
+.ok{background:var(--green)}.hit{background:var(--red)}.lost{background:var(--lost)}
+.flags{gap:8px;margin:18px 0 10px}.flag{padding:5px 10px;border-radius:5px;font-size:14px;font-weight:650;display:inline-block}
+.positive{color:#075840;background:#dcf4e7}.negative{color:#983315;background:#fce9e3}
+#selection{font-size:15px}
+#selection b{color:var(--green)}
+.dim{color:#51686c}
+code{overflow-wrap:anywhere;font:13px/1.55 ui-monospace,monospace}
+footer{font-size:14px;padding:10px 14px;color:var(--text)}
+@media(max-width:650px){main{padding-top:14px}header,section{padding:21px 15px;margin-bottom:14px}.stats{gap:16px 24px}.stats b{font-size:23px}.controls{gap:10px}.controls label{min-width:42%}th,td{padding:10px 8px}tr>:first-child{position:sticky;left:0;background:var(--paper)}.wrap{padding-bottom:4px}.bar{min-width:100px}body{font-size:15px}}
+@media print{body{background:white}main{width:100%;padding:0}header,section{border:none;padding:8px;margin-bottom:8px}header,header p,.eyebrow,.stats span{background:white;color:var(--ink)}.wrap{overflow:visible}th,td{padding:5px;font-size:10px}button{display:none}h2,h3{break-after:avoid}tr{break-inside:avoid}*{print-color-adjust:exact}}
+</style>
+</head>
+<body>
+<main>
+<header>
+<div class="eyebrow">FLYTRACK　/　V3　/　ROUND 01</div>
+<h1>目標消失後，模型還能繼續追蹤嗎？</h1>
+<p>正式模擬的每個回合最長 60 秒。至少 80% 的步數必須同時滿足距離不超過 2 公尺、方位誤差不超過 45°。碰到目標或牆面就判失敗。</p>
+<div class="stats" id="counts"></div>
+</header>
+<noscript>請開啟 JavaScript，或在同資料夾讀取 CSV 表格。</noscript>
+<section aria-labelledby="conditions">
+<h2 id="conditions">比較同一組環境下的追蹤表現</h2>
+<p>選擇世界、目標運動、情境與訓練種子。這裡只顯示主分析回合。下方的正式檢定保留原先登記的樣本。</p>
+<div class="controls">
+<label>世界<select id="world"></select></label>
+<label>目標運動<select id="motion"></select></label>
+<label>情境<select id="scenario"></select></label>
+<label>訓練種子<select id="train_seed"></select></label>
+<button id="reset" type="button">回到風場遮蔽</button>
+</div>
+<div class="legend"><span><i class="ok"></i>成功</span><span><i class="hit"></i>碰撞</span><span><i class="lost"></i>無碰撞但追蹤不足</span></div>
+<div id="selection" class="note" aria-live="polite"></div>
+<div class="wrap" id="comparison" role="region" aria-label="主分析結果，可左右捲動" tabindex="0"></div>
+<small>VO3 為多感官模型，V3 為純視覺，O3 為嗅覺對照。RW3、ER3 與 GRU3 為結構對照。VO2 和 VO-late 是歷史參照。VO-late 僅有舊世界、曲線、正常情境的資料。</small>
+<div id="gap">
+<h3>遮蔽期間與恢復後</h3>
+<p>固定視窗以 8 至 38 秒共 600 步為分母。提前終止後的步數都視為未追蹤。重捕獲只統計有進入恢復期的回合，未重捕者以 22 秒計入。</p>
+<div class="wrap" id="occlusion" role="region" aria-label="遮蔽結果，可左右捲動" tabindex="0"></div>
+</div>
+</section>
+<section aria-labelledby="inference">
+<h2 id="inference">事前登記的研究檢定</h2>
+<div class="flags" id="flags"></div>
+<p>每個差值先在相同訓練種子內配對，再跨種子平均。表內為百分點，正值表示成功或追蹤增加，碰撞欄的正值表示碰撞減少。各檢定家族分開做 Holm 校正。</p>
+<div class="wrap" id="tests" role="region" aria-label="檢定結果，可左右捲動" tabindex="0"></div>
+<small>區間為雙側 95% 種子 bootstrap。決策使用單側配對 t 檢定，等差值改用精確符號翻轉。結構不劣性界值為 −5 點，判定還包含對照有效性。GRU3 的感官介入只作描述。</small>
+<p class="note" id="auxiliary"></p>
+</section>
+<section aria-labelledby="efficiency">
+<h2 id="efficiency">選定階段與訓練成本</h2>
+<p>各組均累計兩階段新收集的有效步數。吞吐量以收集及擬合的總耗時計算。工程驗收還需同機基準與自動化測試，部署結果另行檢查。</p>
+<div class="wrap" id="cost" role="region" aria-label="訓練成本，可左右捲動" tabindex="0"></div>
+</section>
+<footer>本頁可離線使用。每個格子的完整數字見 seed_cells.csv，統計方法和原始 p 值見 contrasts.csv。<p id="hashes"></p></footer>
+</main>
+<script id="study" type="application/json">@@RESULTS@@</script>
+<script>
+"use strict";
+const el = id => document.getElementById(id);
+const data = JSON.parse(el("study").textContent);
+const fmt = x => Number(x).toLocaleString("en-US");
+const rate = (n, total) => total ? (100*n/total).toFixed(1)+"%" : "—";
+const points = x => (100*x).toFixed(2);
+const pv = x => x<.0001 ? "<0.0001" : x.toFixed(4);
+const node = (tag, text, cls) => {
+  const e = document.createElement(tag);
+  if (text!==undefined) e.textContent = text;
+  if (cls) e.className = cls;
+  return e;
+};
+function table(id, labels, rows) {
+  const body = node("tbody"), head = node("thead"), tr = node("tr"), t = node("table");
+  for (const l of labels) {const h=node("th",l);h.scope="col";tr.append(h)}
+  head.append(tr);
+  for (const row of rows) {
+    const r = node("tr");
+    row.forEach((entry,j)=>{
+      const cell=node(j===0?"th":"td");
+      if (j===0) cell.scope="row";
+      cell.append(entry instanceof Node ? entry : document.createTextNode(String(entry)));
+      r.append(cell);
+    });
+    body.append(r);
+  }
+  t.append(head,body);
+  el(id).replaceChildren(t);
+}
+function bar(success, collision, n) {
+  const b = node("div",undefined,"bar");
+  b.setAttribute("aria-hidden","true");
+  for (const [k,v] of [["ok",success],["hit",collision],["lost",n-success-collision]]) {
+    const c=node("i",undefined,k);
+    c.style.width = 100*v/n+"%"; b.append(c);
+  }
+  return b;
+}
+const names = {wind:"風場",v1compat:"舊世界",curved:"曲線",wander:"漫遊",normal:"正常",occlusion:"遮蔽",noise:"噪聲 "+data.noise,conflict:"衝突",all:"全部"};
+const options = {world:data.worlds,motion:["all",...data.motions],scenario:data.scenarios,train_seed:["all",...data.seeds]};
+const initial = {world:"wind",motion:"all",scenario:"occlusion",train_seed:"all"};
+const clean = () => { for (const [id,v] of Object.entries(initial)) el(id).value=v; draw() };
+function draw() {
+  const wanted = Object.keys(options).map(k=>[k,el(k).value]);
+  const slice = data.cells.filter(r=>wanted.every(([k,v])=>v==="all"||String(r[k])===v));
+  const hidden=el("scenario").value==="occlusion";
+  const basic=[], gap=[], rates={};
+  for (const variant of data.variants) {
+    const rows=slice.filter(r=>r.variant===variant);
+    if (!rows.length || (variant==="VO-late" && el("motion").value!=="curved")) continue;
+    const sum = fn=>rows.reduce((s,r)=>s+fn(r),0);
+    const n=sum(r=>r.episodes), win=sum(r=>r.success), hit=sum(r=>r.collision);
+    rates[variant]=win/n;
+    basic.push([variant,fmt(n),bar(win,hit,n),rate(win,n),fmt(win),fmt(hit),fmt(n-win-hit),rate(sum(r=>r.tracking*r.episodes),n)]);
+    if(hidden) {
+      const early=sum(r=>r.ended_before_reacquisition_window);
+      const waiting=sum(r=>(r.restricted_reacquisition_s??0)*(r.episodes-r.ended_before_reacquisition_window));
+      gap.push([variant,rate(sum(r=>r.fixed_window*r.episodes),n),rate(sum(r=>r.survival*r.episodes),n),
+        fmt(early),fmt(sum(r=>r.reacquisition_censored)),n>early ? (waiting/(n-early)).toFixed(2) : "—"]);
+    }
+  }
+  const delta=rates.VO3-rates.VO2;
+  const change=delta===0 ? "與 VO2 相同" : "比 VO2 "+(delta>0?"高 ":"低 ")+points(Math.abs(delta))+" 個百分點";
+  el("selection").textContent="VO3 成功率 "+rate(rates.VO3,1)+"，"+change+"。表內回合數按每個模型分別計算。";
+  table("comparison",["模型","回合","結果分布","成功率","成功","碰撞","追蹤不足","平均追蹤率"],basic);
+  el("gap").hidden=!hidden;
+  if (hidden) table("occlusion",["模型","固定視窗追蹤率","存活至遮蔽結束","未進入恢復期","進入後未重捕","重捕時間（秒）"],gap);
+}
+for (const [key, values] of Object.entries(options)) {
+  for (const v of values) el(key).add(new Option(names[v]??String(v),String(v)));
+  el(key).addEventListener("change",draw);
+}
+el("reset").addEventListener("click",clean);
+clean();
+const total=Object.values(data.counts).reduce((x,y)=>x+y,0);
+for (const [number,label] of [[total,"正式回合"],[data.counts.main,"主分析回合"],[data.counts.sensitivity,"敏感度分析"],[data.seeds.length,"配對訓練種子"]]) {
+  const box=node("div"); box.append(node("b",fmt(number)),node("span",label));el("counts").append(box);
+}
+const labels={collision:"碰撞改善","G-A":"G-A 正常追蹤","G-B":"G-B 多感官","G-C":"G-C 結構","G-D":"G-D 歷史",E1:"E1 感官歸因",A3:"A3 速度調節"};
+for (const [key,name] of Object.entries(labels)) {
+  const ok=data.gates[key];
+  el("flags").append(node("span",name+(ok?"　通過":"　未通過"),"flag "+(ok?"positive":"negative")));
+}
+const tests={collision_reduction:"碰撞下降",success_gain:"成功提升","G-B":"G-B 純視覺","G-C_RW":"G-C 重接線","G-C_ER":"G-C 隨機圖","G-C_GRU":"G-C GRU","G-D":"G-D 歷史對照",odor_swap:"氣味交換",wind_rotate:"風向旋轉",speed_clamp:"固定速度"};
+table("tests",["比較","模型","差值（點）","95% 區間","校正 p","方法"],data.contrasts.filter(r=>!r.descriptive_only).map(r=>[
+  tests[r.test]??r.test,r.variant,points(r.difference),points(r.bootstrap_lower)+" 至 "+points(r.bootstrap_upper),
+  pv(r.p_holm),r.method==="paired_t"?"配對 t":"符號翻轉"]));
+el("auxiliary").textContent="E1 介入起點成功配對 "+fmt(data.e1.matched)+" / "+fmt(data.e1.pairs)+"，"+(data.e1.eligible?"可執行方向檢定。":"起點或觀測未達完整性要求，無法支持歸因。")+" A3 對準斜率為正的種子有 "+data.speed_positive+" / "+data.seeds.length+" 個。";
+table("cost",["模型","選定階段","有效步數","總秒數","步／秒","峰值顯存 MiB"],data.variants.filter(v=>v in data.costs).map(v=>{
+  const c=data.costs[v];return [v,data.selection[v],fmt(c.steps),c.seconds.toFixed(1),c.steps_per_s.toFixed(1),c.peak_mib.toFixed(1)];
+}));
+for (const [k,v] of [["協定 SHA-256",data.protocol],["重算檔 SHA-256",data.report]]) {
+  el("hashes").append(node("span",k+"　"),node("code",v),node("br"));
+}
+</script>
+</body>
+</html>

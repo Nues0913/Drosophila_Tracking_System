@@ -1,3 +1,4 @@
+import csv
 import json
 from collections import Counter
 from itertools import product
@@ -6,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 from flytrack_v3.train import sha256
 
-from scripts.v3 import recalculate
+from scripts.v3 import recalculate, results
 from scripts.v3.evaluate import CONFIG, protocol_files
 from scripts.v3.recalculate import (
     check_file,
@@ -206,3 +207,81 @@ def test_throughput_counts_only_new_steps_and_all_registered_units():
     records[1]["costs"][0]["seconds"] = float("nan")
     with pytest.raises(ValueError):
         engineering(records, refs, cfg)
+
+
+def preview_study():
+    cfg, _ = protocol_files()
+    cfg["episodes_per_cell"] = 1
+    cfg["statistics"]["bootstrap_resamples"] = 100
+    for k in ("primary", "sensitivity", "speed_clamp", "window_ablation", "episodes"):
+        cfg["formal"][k] //= 100
+    formal = registered_tests([synthetic(r) for r in design(cfg, "formal")], cfg)
+    selection = {
+        v: dict(
+            choice=dict(scores={"0": dict(episodes=1), "1": dict(episodes=4)}, selected=1),
+            training=[dict(costs=[dict(seed=1, stage=1, seconds=10)])],
+        )
+        for v in cfg["variants"]
+    }
+    costs = {v: dict(steps=10, seconds=10, steps_per_s=1, peak_mib=5) for v in cfg["variants"]}
+    report = dict(
+        formal=formal,
+        protocol="a" * 64,
+        engineering=dict(costs=costs),
+        selection=dict(variants=selection, selected=dict.fromkeys(cfg["variants"], 1)),
+    )
+    return cfg, report
+
+
+def test_offline_export_keeps_secondary_data_separate_and_links_exact_recount(tmp_path):
+    cfg, report = preview_study()
+    # A whole seed missing the measured interval still contributes to the fixed window.
+    e1 = report["formal"]["E1"]["VO3"]
+    e1["during"]["odor_swap"].pop(1)
+    e1.update(eligible=False, tests={}, meets_gate=False)
+    out = tmp_path / "review"
+    digest = results.export(report, cfg, out)
+    assert digest == sha256(out / "SHA256SUMS")
+    for line in (out / "SHA256SUMS").read_text().splitlines():
+        expected, name = line.split("  ")
+        assert sha256(out / name) == expected
+    page = (out / "index.html").read_text()
+    raw = page.partition('<script id="study" type="application/json">')[2].partition("</script>")[0]
+    payload = json.loads(raw)
+    assert payload["report"] == sha256(out / "recount.json")
+    assert all(row["analysis"] == "main" for row in payload["cells"])
+    assert len(payload["cells"]) == 565
+    assert payload["gates"]["E1"] is False
+    assert not any(
+        x["family"] == "attribution" and x["variant"] == "VO3" for x in payload["contrasts"]
+    )
+    with (out / "seed_cells.csv").open() as f:
+        rows = list(csv.DictReader(f))
+    assert len(rows) == 865 and rows[0]["contact_target"] == "0"
+    with (out / "attribution.csv").open() as f:
+        sample = next(
+            r
+            for r in csv.DictReader(f)
+            if r["variant"] == "VO3"
+            and r["motion"] == "all"
+            and r["train_seed"] == "1"
+            and r["intervention"] == "odor_swap"
+        )
+        assert sample["observed_window"] == "" and float(sample["fixed_window"]) == 1
+    out2 = tmp_path / "duplicate"
+    assert results.export(report, cfg, out2) == digest
+    with pytest.raises(FileExistsError):
+        results.export(report, cfg, out)
+
+
+def test_bad_totals_leave_no_partial_export(tmp_path):
+    cfg, report = preview_study()
+    out = tmp_path / "review"
+    cell = report["formal"]["cells"][0]
+    cell["contact"] = {"wall": cell["episodes"]}
+    with pytest.raises(ValueError, match="contact totals"):
+        results.export(report, cfg, out)
+    assert not out.exists()
+    with pytest.raises(ValueError, match="protocol"):
+        results.run(tmp_path / "incomplete", "0" * 64, out)
+    assert not out.exists()

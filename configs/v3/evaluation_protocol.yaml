@@ -1,7 +1,7 @@
 # No formal results may be produced with status=draft. All rates are fractions.
 spec_version: v3
 revision: 1
-status: draft
+status: frozen
 deadline: "2026-12-23T11:59:00+08:00"
 parent: configs/v2/evaluation_protocol.yaml
 parent_sha256: 1b487492b6d91b259e6b2b528535ccd3299a5e74d4654e2ae89387aeef319aed
@@ -18,6 +18,7 @@ episode_seeds:
   selection: 1430000000
   audit: 1440000000
   formal: 1450000000
+  deployment: 1460000000
 episodes_per_cell: 100
 selection_episodes_per_cell: 40
 worlds: [v1compat, wind]
@@ -62,8 +63,65 @@ deployment:
   worlds: [v1compat, wind]
   episodes_per_actor_world: 24
   actors: [VO3, V3]
+  train_seed: 1
+  pairing: {episodes_per_cell: 3, offset: 0, require_matching_success_and_contact: true}
+  latency: {episodes: 15, motion: curved, scenario: normal, offset: 1000}
+  latency_clock: monotonic_shared_host
+  latency_metric: oldest_required_sensor_generation_to_command_publish
+  min_sample_coverage: 0.95
+  retry: infrastructure_only_once_same_seeds
+  target_clock: simulation
   frequency_hz: 20
   latency_p95_strict_max_ms: 50
   watchdog_s: 0.2
-# Freeze only after the development cycle and resource measurements.
-pending: [selected_architecture, training_budget, exact_source, hardware, transfer_parity]
+source:
+  commit: 6735be47db3a1e780adbab3d02331956feefd2f0
+  files: configs/v3/sources-r1.json
+  files_sha256: 032a4e47e51768fd6b22b9defc008b7e30f1a506771e22e47b8233b4ab709246
+  backbones_sha256: 6e1ebb45fac6c9d961d9b49005d4d42bdf3be183b5c87a8b4cc8aae1d2df4b24
+hardware:
+  platform: Colab
+  gpu: Tesla T4
+  torch: 2.9.1+cu126
+  cuda: "12.6"
+  python: "3.12"
+  torch_threads: 1
+  serial_gpu: true
+training:
+  recipe: memory
+  parameters: 21026
+  worlds: [wind, v1compat]
+  seed_base: 4100
+  optimizer: {batch: 64, chunk: 120, epochs: 24, gap: 0.68, hidden: 48, residual: 0.2, mode: all, learning_rate: 0.003}
+  stages:
+    - {offset: 20000, counts: [40, 192, 40, 48], demo: 0.75, steps: 2400}
+    - {offset: 21000, counts: [16, 128, 24, 24], demo: 0.10, steps: 3840}
+  fit: reinitialize_on_cumulative_data
+  upper_bound_env_steps: 36864000
+  recovery: restart_only_interrupted_unit_same_inputs_preserve_original
+selection:
+  unit: variant
+  candidates: [1, 2]
+  normal_max_drop: 0.02
+  ranking: [max_overall_success, min_occlusion_collision, min_parameters, earliest_stage]
+  require_all_choices_before_test: true
+  episodes: 43200
+formal:
+  episodes: 86500
+  primary: 56500
+  sensitivity: 24000
+  speed_clamp: 2000
+  window_ablation: 4000
+  directional_variant: VO3
+  descriptive_variant: GRU3
+  E1: {world: wind, scenario: occlusion, endpoint: during_tracking_fraction, require_all_pairs: true, require_G_B_and_one_positive: true}
+  A3: {scenario: normal, both_worlds: true, both_motions: true, endpoint: success}
+  missing: no_pass
+engineering:
+  rate: sum_new_live_steps_over_sum_collection_and_fit_seconds
+  variant: VO3
+  v1_batch_updates: [2, 6]
+  v2_diagnostic_updates: 4
+  required_checks: [ruff, format, cpu_fast, cpu_full, gpu, ros_build, ros_tests, restore, world_audit, reproduction]
+  ci: record_equivalent_runs_and_hosted_jobs_separately
+pending: []

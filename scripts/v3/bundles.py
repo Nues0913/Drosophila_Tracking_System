@@ -16,10 +16,8 @@ from flytrack_v3.memory import MemoryActor
 from flytrack_v3.narrow import NarrowInference
 from flytrack_v3.train import sha256
 
-from scripts.v3.provenance import Evidence
-from scripts.v3.recalculate import identity, review_seal
+from scripts.v3.checks import matches
 from scripts.v3.registry import read, write_new
-from scripts.v3.training_review import matches
 
 
 def actor_list(cfg, deployment=False):
@@ -179,6 +177,10 @@ def check_manifest(root, cfg, expected, deployment=False):
 
 
 def export_study(study, models, root, expected, compact, narrow):
+    # Only the offline export needs trajectory replay and statistical dependencies.
+    from scripts.v3.provenance import Evidence
+    from scripts.v3.recalculate import identity, review_seal
+
     torch.set_num_threads(1)
     db = Evidence(study, expected)
     cfg = db.cfg

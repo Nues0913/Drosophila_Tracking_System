@@ -97,3 +97,28 @@ def test_missing_samples_retried_exactly_once(tmp_path):
     latency = replace(cell, purpose="latency")
     assert infrastructure(valid, "gazebo", latency, cfg)
     assert infrastructure(dict(valid, causal_wall_invalid_traces=5), "gazebo", latency, cfg) is None
+
+
+def test_ros_matrix_requires_no_statistics_or_training_framework():
+    import subprocess
+    import sys
+
+    from flytrack_v3.train import sha256
+
+    from scripts.v3.checks import protocol_files as deployed_protocol
+    from scripts.v3.evaluate import CONFIG
+    from scripts.v3.registry import ROOT
+
+    expected = sha256(CONFIG)
+    assert deployed_protocol(expected) == protocol_files(expected)
+    with pytest.raises(ValueError, match="frozen"):
+        deployed_protocol("changed")
+    code = """
+import sys
+sys.modules["gymnasium"] = None
+sys.modules["scipy"] = None
+from scripts.v3.deployment_matrix import cells, protocol_files
+cfg, _ = protocol_files(sys.argv[1])
+assert len(list(cells(cfg, 'gazebo'))) == 36
+"""
+    subprocess.run([sys.executable, "-c", code, expected], cwd=ROOT, check=True)

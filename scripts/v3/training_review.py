@@ -8,15 +8,10 @@ from itertools import product
 
 from flytrack_v3.train import sha256
 
+from scripts.v3.checks import matches
 from scripts.v3.evaluate import protocol_files
 from scripts.v3.registry import ROOT, read
 from scripts.v3.sync_results import safe_name
-
-
-def matches(row, **items):
-    for key, expected in items.items():
-        if row[key] != expected:
-            raise ValueError(f"unexpected {key}: {row[key]!r}, expected {expected!r}")
 
 
 def positive(value):

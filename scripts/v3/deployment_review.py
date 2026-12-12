@@ -13,9 +13,8 @@ from flytrack_v3.train import sha256
 
 from scripts.v3 import deployment_matrix as matrix
 from scripts.v3.bundles import check_manifest
-from scripts.v3.evaluate import protocol_files
+from scripts.v3.checks import matches, protocol_files
 from scripts.v3.registry import read, write_new
-from scripts.v3.training_review import matches
 
 
 def outcome(row, cfg, gaz):

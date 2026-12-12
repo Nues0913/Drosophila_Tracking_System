@@ -22,9 +22,8 @@ import torch
 from flytrack_v3.train import sha256
 
 from scripts.v3.bundles import check_manifest, inventory
-from scripts.v3.evaluate import protocol_files
+from scripts.v3.checks import matches, protocol_files
 from scripts.v3.registry import read, write_new
-from scripts.v3.training_review import matches
 
 
 @dataclass(frozen=True)

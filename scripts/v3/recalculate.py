@@ -19,13 +19,13 @@ from flytrack_v3.failures import summarize
 from flytrack_v3.gates import primary_matrix
 from flytrack_v3.train import sha256
 
+from scripts.v3.checks import matches
 from scripts.v3.evaluate import diagnostics_summary, onset_error
 from scripts.v3.provenance import Evidence
 from scripts.v3.registry import ROOT, read, write_new
 from scripts.v3.selection import ranking
 from scripts.v3.training_review import (
     engineering,
-    matches,
     positive,
     reference_rates,
     training_pair,

@@ -23,6 +23,7 @@ from std_msgs.msg import Float64
 from std_srvs.srv import Trigger
 
 from .artifact import load_deployment_policy
+from .cadence import SampleBarrier
 from .contract import check_deployment_contract
 from .profiling import PolicyProfiler
 from .runtime import PolicyRuntime
@@ -211,7 +212,16 @@ class ConnectomePolicyNode(Node):
         self.reset_service = self.create_service(
             Trigger, "/connectome_policy_node/reset", self.reset_callback
         )
-        self.timer = control_timer(self, contract.control_dt, os.getenv("FLYTRACK_V3_PHASE_MS"))
+        phase = os.getenv("FLYTRACK_V3_PHASE_MS")
+        wait = os.getenv("FLYTRACK_V3_SENSOR_WAIT_MS")
+        self.barrier = None
+        if wait is None:
+            self.timer = control_timer(self, contract.control_dt, phase)
+        else:
+            if phase is not None:
+                raise ValueError("cannot combine a phase offset with the sensor barrier")
+            self.barrier = SampleBarrier(int(wait), contract)
+            self.timer = self.create_timer(0.01, self.dispatch_if_ready)
         self.profiler = PolicyProfiler(
             profiler_enabled,
             profiler_output_path,
@@ -224,6 +234,12 @@ class ConnectomePolicyNode(Node):
             f"Loaded {self.artifact_spec} {self.card['variant']} policy with "
             f"{self.card.get('trainable_parameters', 'unrecorded')} trainable parameters"
         )
+
+    def dispatch_if_ready(self) -> None:
+        if self.barrier is not None and self.barrier.ready(
+            self.get_clock().now().nanoseconds, self.runtime.stamps
+        ):
+            self.control_callback()
 
     def camera_callback(self, message: Image, eye: int) -> None:
         received_ns = time.monotonic_ns()
@@ -260,6 +276,7 @@ class ConnectomePolicyNode(Node):
             self.get_logger().warning(f"Rejected camera sample: {error}", throttle_duration_sec=5)
         finally:
             self.profiler.end_sensor_callback(profile, time.monotonic_ns(), accepted)
+            self.dispatch_if_ready()
 
     def odor_callback(self, message: OdorReading) -> None:
         received_ns = time.monotonic_ns()
@@ -278,6 +295,7 @@ class ConnectomePolicyNode(Node):
                 self.tracer.received(2, message.header, received_ns)
         finally:
             self.profiler.end_sensor_callback(profile, time.monotonic_ns(), accepted)
+            self.dispatch_if_ready()
 
     def wind_callback(self, message: WindReading) -> None:
         received_ns = time.monotonic_ns()
@@ -296,11 +314,14 @@ class ConnectomePolicyNode(Node):
                 self.tracer.received(3, message.header, received_ns)
         finally:
             self.profiler.end_sensor_callback(profile, time.monotonic_ns(), accepted)
+            self.dispatch_if_ready()
 
     def reset_callback(
         self, request: Trigger.Request, response: Trigger.Response
     ) -> Trigger.Response:
         now = self.get_clock().now()
+        if self.barrier is not None:
+            self.barrier.reset(now.nanoseconds)
         self.runtime.reset(minimum_stamp=now.nanoseconds * 1e-9)
         discarded = self.tracer.reset()
         self.profiler.record_reset(

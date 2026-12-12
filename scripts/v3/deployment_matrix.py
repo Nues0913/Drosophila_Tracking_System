@@ -306,6 +306,7 @@ def run(args):
             "FLYTRACK_V3_DIRECT_CLOCK",
             "FLYTRACK_V3_SENSOR_CPU",
             "FLYTRACK_V3_PHASE_MS",
+            "FLYTRACK_V3_SENSOR_WAIT_MS",
             "FLYTRACK_SIM_NICE",
             "MESA_NO_ERROR",
         )

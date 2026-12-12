@@ -42,7 +42,9 @@ class FakeTracer:
 
 
 @pytest.mark.parametrize("audit", [False, True])
-def test_control_callback_does_not_claim_trace_for_failed_tick(tmp_path, monkeypatch, capsys, audit):
+def test_control_callback_does_not_claim_trace_for_failed_tick(
+    tmp_path, monkeypatch, capsys, audit
+):
     pytest.importorskip("torch")
     from flytrack_policy import node
     from flytrack_policy.node import ConnectomePolicyNode

@@ -2,6 +2,7 @@
 
 import pytest
 import torch
+from flytrack_v3.plasticity import Fit, imitation_nll
 
 from scripts.v3.circuit_scale_audit import decomposition
 
@@ -31,3 +32,23 @@ def test_likelihood_and_gradient_against_autograd():
 def test_invalid_axis_rejected(shape):
     with pytest.raises(ValueError):
         decomposition(torch.ones(shape), torch.ones(shape), torch.zeros(2), -0.5)
+
+
+def test_only_teacher_turn_precision_changes():
+    log_std = torch.tensor([-0.43, -0.94], requires_grad=True)
+    original = log_std.detach().clone()
+    mu = torch.ones((2, 4, 2), requires_grad=True)
+    y = torch.zeros_like(mu, requires_grad=True)
+    for scale in (Fit().turn_scale, Fit(turn_scale="initial").turn_scale):
+        loss = imitation_nll(mu, y, log_std, scale, -0.5)
+        expected = original.clone()
+        if scale == "initial":
+            expected[1] = -0.5
+        assert loss.shape == (2, 4)
+        loss.sum().backward()
+        torch.testing.assert_close(mu.grad, (-2 * expected).exp().expand_as(mu))
+        assert log_std.grad is None and y.grad is None
+        assert torch.equal(log_std, original)
+        mu.grad = None
+    with pytest.raises(ValueError):
+        Fit(turn_scale="other")

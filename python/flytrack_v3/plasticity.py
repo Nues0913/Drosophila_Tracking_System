@@ -38,6 +38,7 @@ class Fit:
     delay: int = DELAY
     activity: float = ACTIVITY
     visible_kl: float = 0.0
+    turn_scale: str = "inherited"
 
     def __post_init__(self):
         if (
@@ -59,8 +60,22 @@ class Fit:
             or not 0 < self.delay < WINDOW
             or self.activity != ACTIVITY
             or not 0 <= self.visible_kl <= 128
+            or self.turn_scale not in ("inherited", "initial")
         ):
             raise ValueError("invalid plasticity settings")
+
+
+def imitation_nll(latent, truth, log_std, scale, initial):
+    """Vary only the teacher's turn precision. Leave the actor and its KL untouched."""
+    if log_std.shape != (2,) or latent.shape != truth.shape or latent.shape[-1] != 2:
+        raise ValueError("expected speed and turn pairs")
+    std = log_std.detach()
+    if scale == "initial":
+        std = torch.stack((std[0], std.new_tensor(initial)))
+    elif scale != "inherited":
+        raise ValueError("unknown teacher turn scale")
+    z = (latent - truth.detach()) * (-std).exp()
+    return (0.5 * z.square() + std + 0.5 * math.log(2 * math.pi)).sum(-1)
 
 
 def visible_kl(latent, reference, log_std, live, occluded):
@@ -142,8 +157,9 @@ class Plasticity:
         )
         live = batch["live"][:, cfg.burn :]
         truth = latents(labels[idx, cfg.burn :], self.p.contract)
-        z = (latent - truth) * (-self.p.log_std).exp()
-        nll = (0.5 * z.square() + self.p.log_std + 0.5 * math.log(2 * math.pi)).sum(-1)
+        nll = imitation_nll(
+            latent, truth, self.p.log_std, cfg.turn_scale, self.p.config.log_std_init
+        )
         count = live.sum().clamp_min(1)
         teacher = torch.where(live, nll, 0.0).sum() / count
         penalty = cfg.activity * torch.where(live, activity, 0.0).sum() / count

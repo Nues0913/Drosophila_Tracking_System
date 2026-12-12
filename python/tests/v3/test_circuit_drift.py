@@ -86,3 +86,20 @@ def test_retention_is_visible_training_only_and_cannot_mutate_parent():
         visible_kl(x, y, log_std, live.float(), hidden)
     with pytest.raises(ValueError):
         Fit(visible_kl=-0.001)
+
+
+def test_equation_10_probe_keeps_unselected_coefficients_and_does_not_mutate():
+    from scripts.v3.circuit_speed_probe import estimate
+
+    x = torch.tensor([[0.0, 2.0], [0.0, -2.0], [1.0, 0.0], [1.0, 0.0]])
+    y = torch.tensor([4.0, -4.0, 0.0, 0.0])
+    hidden = torch.tensor([True, True, False, False])
+    base = torch.tensor([0.8, 0.0])
+    bias = torch.tensor(0.0)
+    w = estimate(x, y, ~hidden, hidden, base, bias, [1])
+    torch.testing.assert_close(w, torch.tensor([0.8, 2.0]))
+    assert torch.equal(base, torch.tensor([0.8, 0.0]))
+    with pytest.raises(ValueError):
+        estimate(x, y, ~hidden, hidden, base, bias, [0, 1, 2])
+    with pytest.raises(ValueError):
+        estimate(x, y, hidden, hidden, base, bias, [1])

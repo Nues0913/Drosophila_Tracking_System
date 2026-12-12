@@ -2,6 +2,10 @@
 
 遵循 [V3 工作規範](AGENT_TEAM_WORKFLOW.md)。開始工作前確認分支與既有修改，僅在 `v3` 寫入。
 
+## Gazebo 正式部署驗證
+
+開始工作時一併讀取 [V3 專案記憶](docs/v3/MEMORY.md)。**禁止在本機或本機容器執行 Gazebo 正式部署驗證。每次正式執行、續跑或重試前，必須先通知使用者，等使用者指定本次的外部主機後，才可在該主機執行。** 不得自動沿用先前主機、舊授權或改用 Colab。此規則跨工作階段有效。等待時可繼續其他已授權工作。
+
 ## Colab 與 Google Drive
 
 在專案根目錄用 `colab --auth=adc` 管理 Colab。Google Drive 由本機的 rclone 遠端 `flytrack:` 負責，沿用已保存的 OAuth 授權。跳過 `colab drivemount`。授權範圍為 `drive.file`，請用同一個 rclone 用戶端建立與讀取檔案。憑證留在本機，禁止上傳到 Colab、寫入 Git 或實驗日誌。

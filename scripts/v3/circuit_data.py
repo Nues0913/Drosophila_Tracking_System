@@ -197,6 +197,17 @@ def target(batch, gap=0.94, risk=1.0, teacher="radial"):
     if not (0.45 <= gap <= 1.5 and math.isfinite(risk) and 0 <= risk <= 10):
         raise ValueError("invalid teacher configuration")
     d, b, closing, outward = batch["kinematics"].unbind(dim=2)
+    if teacher == "pace":
+        # Training-only teacher. For aligned approaches, match the target's
+        # radial speed with a bounded gap correction. Keep the observed
+        # action for every turn and for every speed outside occlusion.
+        near = d - 0.5 * closing.clamp_min(0) < 0.8
+        command_v = (outward + 0.18 * (d - gap)).clamp(0.08, 0.32)
+        command_v = torch.where(b.cos() >= 0.5, command_v, 0.18)
+        hidden = batch["occluded"]
+        y = batch["original"].clone()
+        y[..., 0] = torch.where(hidden, command_v, y[..., 0])
+        return y, (1.0 + risk * (near & hidden)) * batch["live"]
     if teacher == "radial":
         y = command(d.flatten(), b.flatten(), outward.flatten(), gap).view(*d.shape, 2)
     elif teacher == "paper":

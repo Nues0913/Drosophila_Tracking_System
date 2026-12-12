@@ -117,3 +117,21 @@ def test_circuit_evidence_is_never_overwritten(tmp_path):
     with pytest.raises(FileExistsError):
         save_state(p, dict(step=2))
     assert torch.load(p, weights_only=True)["step"] == 1
+
+
+def test_pace_teacher_keeps_visible_actions_and_all_steering():
+    point = [0.4, 0.0, 0.15, 0.18]
+    states = torch.tensor([[point, point, [2.0, 0.0, 0.0, 0.18], [2.0, 2.0, 0.0, 0.18]]])
+    original = torch.tensor([[[0.24, -0.2]] * 4])
+    data = dict(
+        kinematics=states,
+        original=original,
+        live=torch.tensor([[True, True, True, False]]),
+        occluded=torch.tensor([[False, True, True, True]]),
+    )
+    y, weight = target(data, gap=0.8, risk=2, teacher="pace")
+    assert torch.equal(y[..., 1], original[..., 1])
+    assert torch.equal(y[:, 0], original[:, 0])
+    torch.testing.assert_close(y[0, :, 0], torch.tensor([0.24, 0.108, 0.32, 0.18]))
+    assert weight.tolist() == [[1.0, 3.0, 1.0, 0.0]]
+    assert original[0, 1, 0].item() == pytest.approx(0.24)

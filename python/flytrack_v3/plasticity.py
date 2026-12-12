@@ -39,7 +39,7 @@ class Fit:
             or not 0.45 <= self.gap <= 1.5
             or not 0 <= self.chemical_factor <= 20
             or not 0 <= self.tau_factor <= 10
-            or self.teacher not in {"radial", "paper"}
+            or self.teacher not in {"radial", "paper", "pace"}
         ):
             raise ValueError("invalid plasticity settings")
 

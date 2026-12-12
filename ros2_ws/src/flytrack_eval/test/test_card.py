@@ -46,14 +46,23 @@ def test_other_cards_are_refused(card):
         card_identity(card)
 
 
-def test_v3_card_labels_by_training_chain_not_readout_rng():
+def test_v3_restricts_evaluation_to_the_circuit_and_its_training_seed():
     card = {
-        "schema_version": 1,
+        "schema_version": 2,
         "spec_version": "v3",
+        "architecture": "MaleCNS-ten-DN",
         "variant": "VO3",
-        "provenance": {"train_seed": 2, "readout_seed": 301},
+        "provenance": {"train_seed": 2},
     }
     assert card_identity(card) == ("VO3", 2)
-    for bad in [{"variant": "VO2"}, {"schema_version": 4}, {"provenance": {"readout_seed": 301}}]:
+    for bad in [
+        {"variant": "VO2"},
+        {"variant": "GRU3"},
+        {"schema_version": 1},
+        {"schema_version": 4},
+        {"architecture": "memory"},
+        {"provenance": {"readout_seed": 301}},
+        {"provenance": {"train_seed": 0}},
+    ]:
         with pytest.raises(ValueError):
             card_identity({**card, **bad})

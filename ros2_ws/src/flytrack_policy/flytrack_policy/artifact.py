@@ -1,8 +1,8 @@
 """Dispatch a deployment artifact by model card and preserve the runtime interface.
 
-The V1 loader accepts cards without a spec version. V2 uses schema 4, and V3 schema 1
-bundles verify both the parent V2 policy and the trained readout. Each runtime owns
-its recurrent state, including all V3 activity traces.
+The V1 loader accepts cards without a spec version. V2 uses schema 4. V3 requires
+the circuit-only schema 2 and a registered bundle. The former external readout
+is permanently excluded from this dispatcher.
 """
 
 from __future__ import annotations
@@ -23,7 +23,9 @@ def artifact_spec(artifact_dir: str | Path) -> str:
     spec = card.get("spec_version")
     if spec is None:
         return "v1"
-    if spec == "v3" and card.get("schema_version") == 1:
+    if spec == "v3":
+        if card.get("schema_version") != 2 or card.get("architecture") != "MaleCNS-ten-DN":
+            raise ValueError("Unsupported V3 artifact. Use a registered circuit-only export")
         return "v3"
     if spec != V2_SPEC:
         raise ValueError(f"Unsupported model card spec_version: {spec!r}")
@@ -76,7 +78,7 @@ def load_deployment_policy(artifact_dir: str | Path, device: str = "cpu"):
     """(policy, contract, card, spec) for the node; ``policy`` follows the runtime convention."""
     spec = artifact_spec(artifact_dir)
     if spec == "v3":
-        from flytrack_v3.deployment import load_bundle
+        from flytrack_v3.portable import load_bundle
 
         policy, contract, card = load_bundle(artifact_dir, device=device)
         return policy, contract, card, spec

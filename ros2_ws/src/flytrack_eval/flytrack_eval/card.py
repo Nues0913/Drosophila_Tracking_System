@@ -1,7 +1,7 @@
 """Read the variant and training seed the evaluator labels its episodes with (#140).
 
 V1 uses metadata.seed. V2 and V3 use provenance.train_seed for the parent training
-chain. The V3 readout seed is a separate hyperparameter, never the pairing unit.
+chain. V3 labels only circuit-only schema 2 exports.
 """
 
 from __future__ import annotations
@@ -16,10 +16,16 @@ def card_identity(card) -> tuple[str, int]:
     if not isinstance(card, dict):
         raise ValueError("Evaluator artifact has an unsupported model card")
     if card.get("spec_version") == "v3":
-        variants = tuple(v[:-1] + "3" for v in V2_VARIANTS)
-        if card.get("schema_version") != 1 or card.get("variant") not in variants:
+        if (
+            card.get("schema_version") != 2
+            or card.get("architecture") != "MaleCNS-ten-DN"
+            or card.get("variant") not in ("VO3", "V3", "O3")
+            or not isinstance(card.get("provenance"), dict)
+        ):
             raise ValueError("Evaluator artifact has an unsupported model card")
         seed = card.get("provenance", {}).get("train_seed")
+        if type(seed) is not int or seed not in range(1, 6):
+            raise ValueError("invalid circuit training seed")
     elif card.get("spec_version") == "v2":
         if card.get("schema_version") != 4 or card.get("variant") not in V2_VARIANTS:
             raise ValueError("Evaluator artifact has an unsupported model card")

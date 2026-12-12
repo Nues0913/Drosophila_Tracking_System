@@ -1,0 +1,143 @@
+"""Make an offline, checksummed V3 circuit bundle and verify the exact inference path."""
+
+import argparse
+import json
+import shutil
+import tempfile
+from contextlib import nullcontext
+from pathlib import Path
+
+import torch
+from flytrack_core.contracts import file_sha256
+from flytrack_v3.circuit import (
+    PLASTIC,
+    PRIMARY,
+    SPEED,
+    STEER,
+    changes,
+    fingerprint,
+    frozen_fingerprint,
+    load_circuit,
+)
+from flytrack_v3.narrow import NarrowInference
+from flytrack_v3.portable import (
+    ARCHITECTURE,
+    BASE,
+    SCHEMA,
+    base_path,
+    expected,
+    load_bundle,
+)
+
+from scripts.v3.circuit_audit import REGISTRY, audit, identical, stimulus
+from scripts.v3.circuit_fit import restore_vectors
+from scripts.v3.circuit_io import write_new
+from scripts.v3.circuit_stability import quiet
+
+
+@torch.no_grad()
+def compare_export(circuit, runtime):
+    current = circuit.initial_state(1, "cpu")
+    separate = runtime.initial_state(1, "cpu")
+    rng = torch.Generator().manual_seed(381070)
+    identical(current, separate)
+    for tick in range(32):
+        if tick == 16:
+            current = circuit.initial_state(1, "cpu")
+            separate = runtime.initial_state(1, "cpu")
+        obs = stimulus(circuit, rng, tick)
+        absent = tick >= 16
+        if absent:
+            obs = dict(vision=obs["vision"], odor=obs["odor"], valid=obs["valid"][:, :3])
+        command, current, rates = circuit(obs, current)
+        observed, separate, activity = runtime(obs, separate)
+        identical(observed, command)
+        identical(current, separate)
+        identical(activity.index_select(1, circuit.policy.readout.node_indices), rates)
+    return dict(steps=32, reset_step=16, missing_wind_steps=16, exact=True)
+
+
+def exported(root, circuit, record, models, weights):
+    p = circuit.policy
+    seed, parent = p.config.init_seed, p.variant
+    src = Path(models) / parent / f"seed_{seed}" / "stage2/final"
+    prefix = root / base_path(parent, seed)
+    prefix.mkdir(parents=True)
+    for name in BASE:
+        shutil.copyfile(src / name, prefix / name)
+    shutil.copyfile(REGISTRY, root / "backbones.json")
+    shutil.copyfile(src / "sensor_contract.json", root / "sensor_contract.json")
+    shutil.copyfile(weights / "vectors.pt", root / "vectors.pt")
+    info = dict(
+        spec_version="v3",
+        schema_version=SCHEMA,
+        architecture=ARCHITECTURE,
+        variant=parent[:-1] + "3",
+        turn=STEER,
+        speed=SPEED,
+        parameters=list(PLASTIC),
+        frozen=frozen_fingerprint(p),
+        dynamics=fingerprint(changes(p)),
+        vectors=record["vectors"],
+        provenance=dict(
+            parent_variant=parent,
+            train_seed=seed,
+            parent=circuit.parent_digest,
+            step=record["step"],
+            revision=record["identity"]["revision"],
+            fit_card=file_sha256(weights / "model_card.json"),
+        ),
+    )
+    write_new(root / "model_card.json", info)
+    sums = "".join(
+        f"{file_sha256(root / name)}  {name}\n" for name in sorted(expected(parent, seed))
+    )
+    (root / "SHA256SUMS").write_bytes(sums.encode())
+
+
+@torch.no_grad()
+def export(args):
+    torch.set_num_threads(1)
+    if args.out.exists() or args.report.exists():
+        raise FileExistsError("use a fresh directory and report")
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    with NarrowInference(args.narrow) if args.narrow else nullcontext():
+        c = load_circuit(args.models, REGISTRY, args.parent, args.seed)
+        info = restore_vectors(c, args.vectors)
+        if not info["audit"].get("recurrent", {}).get("certified"):
+            raise ValueError("missing recurrent stability evidence")
+        reference = audit(c)
+        rest = quiet(c)
+        if not rest["eligible"]:
+            raise ValueError("quiet-state test failed")
+        with tempfile.TemporaryDirectory(dir=args.out.parent) as tmp:
+            root = Path(tmp) / "circuit"
+            exported(root, c, info, args.models, args.vectors)
+            runtime, contract, card = load_bundle(root, offline=True)
+            if contract.sha256() != c.contract.sha256() or audit(runtime.circuit) != reference:
+                raise ValueError("export audit changed")
+            verification = compare_export(c, runtime)
+            report = dict(
+                purpose="offline development verification",
+                deployment_registered=False,
+                revision=args.revision,
+                bundle=file_sha256(root / "SHA256SUMS"),
+                model=card,
+                quiet=rest,
+                audit=reference,
+                reload=verification,
+            )
+            root.rename(args.out)
+    write_new(args.report, report)
+    print("OFFLINE", report["bundle"], json.dumps(verification))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    for k in ("models", "vectors", "out", "report"):
+        parser.add_argument("--" + k, type=Path, required=True)
+    parser.add_argument("--revision", required=True)
+    parser.add_argument("--narrow", type=Path)
+    parser.add_argument("--parent", choices=PRIMARY, default="VO2")
+    parser.add_argument("--seed", type=int, default=1)
+    export(parser.parse_args())

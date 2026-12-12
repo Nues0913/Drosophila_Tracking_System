@@ -3,7 +3,7 @@
 import pytest
 import torch
 
-from scripts.v3.circuit_memory import differences, histories
+from scripts.v3.circuit_memory import differences, direction, histories
 
 
 def setup_data():
@@ -50,3 +50,18 @@ def test_sham_and_censored_rows_are_checked_separately():
     v[6, 0] = 1.0
     with pytest.raises(ValueError, match="sham"):
         differences(v[:, :2], v, v, 2, live)
+
+
+def test_direction_distinguishes_carry_from_reversal_and_absent_excitation():
+    before = torch.tensor([[1, -1], [-1, 2], [0, 3]], dtype=torch.float32)
+    after = torch.tensor([[0.5, 2], [-0.5, -4], [1, 0]], dtype=torch.float32)
+    keep = torch.tensor([True, True, False])
+    measured = direction(before, after, keep)
+    assert measured["n"] == 2
+    assert measured["slope"] == [0.5, -2]
+    assert measured["before_rms"] == pytest.approx([1, 2.5**0.5])
+    assert direction(before, after, ~keep)["slope"] == [None, 0]
+    empty = direction(before, after, keep & ~keep)
+    assert empty["n"] == 0 and empty["slope"] == empty["after_rms"] == [None, None]
+    with pytest.raises(ValueError, match="unaligned"):
+        direction(before, after, keep.int())

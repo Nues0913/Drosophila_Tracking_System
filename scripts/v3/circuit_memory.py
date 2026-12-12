@@ -89,6 +89,32 @@ def differences(command, dn, voltage, n, alive):
     return result
 
 
+def direction(before, after, keep):
+    """Through-origin carryover of an actor's own pre-occlusion command contrast.
+
+    The two rows had different pasts. Both now receive the same recipient
+    inputs. This score does not use target pose, timing, or a teacher command.
+    """
+    if (
+        before.shape != after.shape
+        or before.shape != (*keep.shape, 2)
+        or keep.ndim != 1
+        or keep.dtype != torch.bool
+    ):
+        raise ValueError("unaligned action contrasts or receiver mask")
+    x = before[keep].double()
+    y = after[keep].double()
+    if not x.isfinite().all() or not y.isfinite().all():
+        raise ValueError("invalid command contrast")
+    xx, xy = x.square().sum(0), (x * y).sum(0)
+    return dict(
+        n=len(x),
+        before_rms=x.square().mean(0).sqrt().tolist() if len(x) else [None, None],
+        after_rms=y.square().mean(0).sqrt().tolist() if len(y) else [None, None],
+        slope=[b / a if a else None for a, b in zip(xx.tolist(), xy.tolist(), strict=True)],
+    )
+
+
 @torch.no_grad()
 def protocol(p, inputs):
     stream, onset, valid, pair, matches = inputs
@@ -97,7 +123,18 @@ def protocol(p, inputs):
     rest = p.initial_central_state(n, stream.device)
     state = rest
     for signal in stream[:, :onset].unbind(1):
-        state = p.forward_code(signal, state).central_state
+        prefix = p.forward_code(signal, state)
+        state = prefix.central_state
+    last = prefix.dist.mode().double()
+    before = last - last[pair]
+    full = 760 - onset
+    if valid.shape[1] <= full or valid[:, full:].any() or not valid[:, full - 1].any():
+        raise ValueError("need a complete 38-second endpoint in the recorded histories")
+    complete = valid[:, full - 1]
+    worlds = {
+        key: torch.tensor([r["world"] == key for r in matches], device=stream.device)
+        for key in ("wind", "v1compat")
+    }
     source = torch.cat((state, state[pair], rest, state.clone()))
     if torch.equal(state, state[pair]):
         raise ValueError("indistinguishable donors")
@@ -119,7 +156,16 @@ def protocol(p, inputs):
             voltage = step.central_state
             peak.append(voltage.abs().amax())
             if i + 1 in STEPS or i + 1 == duration:
-                row = differences(step.dist.mode(), step.aux["dn_rates"], voltage, n, alive)
+                commands = step.dist.mode()
+                row = differences(commands, step.aux["dn_rates"], voltage, n, alive)
+                after = commands[:n].double() - commands[n : 2 * n].double()
+                row["direction"] = {
+                    world: dict(
+                        observed=direction(before, after, mask & alive),
+                        complete=direction(before, after, mask & complete & alive),
+                    )
+                    for world, mask in worlds.items()
+                }
                 summaries.append(
                     dict(step=i + 1, seconds=(i + 1) * 0.05, n=int(alive.sum()), **row)
                 )
@@ -152,7 +198,8 @@ def run(args):
         if not mode.calls or digest != fingerprint(changes(p)) or frozen != frozen_fingerprint(p):
             raise ValueError("unexpected actor change")
         results[key] = dict(dynamics=digest, calls=mode.calls, **values)
-        print("DELAY", key, values["recorded"]["summaries"][-1], flush=True)
+        end = values["recorded"]["summaries"][-1]
+        print("DELAY", key, end["step"], end["donor"], flush=True)
     return dict(
         protocol=file_sha256(DEV),
         revision=args.revision,

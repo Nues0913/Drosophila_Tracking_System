@@ -2,11 +2,23 @@
 
 FlyTrack 以 MaleCNS v1.0 子圖與 flyvis 視覺前端建立追蹤策略，在 2D 模擬中訓練，並用 ROS 2／Gazebo 檢驗部署行為。v2 研究視覺、氣味和風在移動目標遮蔽期間的作用。
 
+## V3 進度快照
+
+**截至 2026-12-13 02:26（UTC+8），第 1 輪正在訓練與選型。** 目標是降低遮蔽期間的碰撞並提高整回合成功率。撞牆或碰到目標仍立即判失敗。正式比較須待六組模型都完成選型並封存。
+
+| 項目 | 目前證據 |
+| --- | --- |
+| 訓練 | 多感官 VO3、純視覺 V3 各完成 5 個種子的兩階段擬合，已核對 20 份 checkpoint。其餘四組為 O3、RW3、ER3 和 GRU3 |
+| VO3 選型 | 第 2 階段在 3,200 回合中成功 3,159 次。風場遮蔽成功 400/400，舊世界遮蔽成功 359/400、碰撞 12/400。這批回合只供選型 |
+| 驗收 | 世界檢查 16/16 通過。正式 86,500 回合尚未開始。本機 Gazebo 開發測試的感測到指令延遲 p95 仍超過 50 ms |
+
+[實驗狀態與驗收表](docs/v3/status.md) · [實驗計劃書](docs/v3/大實驗計劃書.md) · [調研與歷史重算](docs/v3/調研.md) · [重現指南](docs/v3/重現指南.md) · [工作規範](AGENT_TEAM_WORKFLOW.md)
+
+## 已交付版本
+
 **目前正式版為 [formal-v2](https://github.com/Nues0913/Drosophila_Tracking_System/releases/tag/formal-v2)。** A3 第十五版的正式矩陣有六個變體、五個訓練 seed。G-A、G-D、G-E 通過，G-B、G-C 未通過。VO2 在曲線正常情境的成功率為 `v1compat` 100.0%、`wind` 98.8%。結果、限制及重現方式見 [v2 報告](docs/v2/report.md)、[V2 封存狀態](https://github.com/Nues0913/Drosophila_Tracking_System/blob/team-archive-2026-11-28/docs/v2/status.md)、[訓練手冊](docs/v2/train.md)及[凍結協定](configs/v2/evaluation_protocol.yaml)。
 
 **formal-v1 已交付。** 2D 與 Gazebo 的已登記比較均未支持 VO、VO-late 對 V 的遮蔽優越性，G3 的 normal 成功率門檻也未達成。完整數據、事後研究與展示紀錄見 [formal-v1 報告](docs/formal_v1_report.md)和 [v1 進度紀錄](https://github.com/Nues0913/Drosophila_Tracking_System/blob/team-archive-2026-11-28/docs/status.md)。
-
-> **V3 開發中**。Codex 負責決策與執行，僅可寫入 `v3`。請先讀[工作規範](AGENT_TEAM_WORKFLOW.md)、[目前狀態](docs/status.md)、[調研與歷史重算](docs/v3/調研.md)和[實驗計劃書](docs/v3/大實驗計劃書.md)。
 
 ## V1 歷史重現說明
 

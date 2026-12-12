@@ -91,6 +91,66 @@ def restore_plan(db):
     )
 
 
+def pending_fits(plan, seeds):
+    """Keep trajectories only for a first stage still needed by the second.
+
+    Completed pairs keep both heads and Drive checkpoints for selection. The
+    local database has already checked both original trajectory archives.
+    """
+    units = plan["units"].copy()
+    todo = {}
+    for variant in plan["remaining"]:
+        todo[variant] = []
+        for seed in seeds:
+            prefix = f"fit-{variant}-s{seed}-stage"
+            if prefix + "2" not in units:
+                todo[variant].append(seed)
+                if prefix + "1" in units and not units[prefix + "1"]:
+                    raise ValueError("missing first-stage trajectories")
+                continue
+            if prefix + "1" not in units:
+                raise ValueError("missing first-stage head")
+            for stage in ("1", "2"):
+                units[prefix + stage] = False
+    return {**plan, "units": units, "todo": todo}
+
+
+def continue_transfer(study_name, expected, todo):
+    """Remote entry point for compact input. Reuse complete pairs without refitting."""
+    from pathlib import Path
+
+    import torch
+    from flytrack_v3.train import sha256
+
+    from scripts.v3.study import Study, validate_stage
+
+    torch.set_num_threads(1)
+    study = Study(
+        Path("/content") / study_name,
+        Path("/content/flytrack-r3/models"),
+        Path("/content/src-legacy1"),
+        expected,
+    )
+    order = [v for v in study.cfg["variants"] if v in todo]
+    if not order or set(order) != set(todo):
+        raise ValueError("wrong transfer variants")
+    for variant in order:
+        seeds = study.cfg["train_seeds"]
+        if todo[variant] != [s for s in seeds if s in todo[variant]]:
+            raise ValueError("wrong continuation seeds")
+        for seed in seeds:
+            if seed in todo[variant]:
+                study.fit(variant, seed)
+                continue
+            parent = sha256(study.parent(variant, seed) / "SHA256SUMS")
+            for stage in (1, 2):
+                folder = study.stage_folder(variant, seed, stage)
+                validate_stage(folder, study.cfg, expected, variant, seed, stage, parent)
+            print("REUSED", variant, seed, flush=True)
+        study.choose(variant)
+    print("FINISHED transfer", order, flush=True)
+
+
 def readback(remote, dest, checksums):
     if not checksums:
         return
@@ -226,6 +286,8 @@ def prepare(args):
     db = Evidence(client.local, args.expected)
     plan = restore_plan(db)
     db.complete()
+    if args.compact:
+        plan = pending_fits(plan, db.cfg["train_seeds"])
     out = ROOT / "runs/v3" / client.run / "recovery" / client.job
     out.mkdir(parents=True, exist_ok=False)
     plan.update(run=client.run, study=client.study, destination=client.session)
@@ -241,11 +303,20 @@ def prepare(args):
     write_new(out / "manifest.json", payload)
     worker = out / "rehydrate.py"
     worker.write_text(inspect.getsource(rehydrate) + f"\nrehydrate('/content', **{payload!r})\n")
+    continuation = None
+    if plan.get("todo"):
+        script = out / "continue_transfer.py"
+        inputs = client.study, args.expected, plan["todo"]
+        script.write_text(
+            inspect.getsource(continue_transfer) + f"\ncontinue_transfer(*{inputs!r})\n"
+        )
+        continuation = sha256(script)
     print(
         json.dumps(
             dict(
                 sha256=digest,
                 script=sha256(worker),
+                transfer=continuation,
                 parts=len(parts),
                 remaining=plan["remaining"],
                 sealed=plan["sealed"],
@@ -261,4 +332,9 @@ if __name__ == "__main__":
     parser.add_argument("--study", required=True)
     parser.add_argument("--job", required=True)
     parser.add_argument("--expected", required=True)
+    parser.add_argument(
+        "--compact",
+        action="store_true",
+        help="omit traces of completed pairs and emit a resume script",
+    )
     prepare(parser.parse_args())

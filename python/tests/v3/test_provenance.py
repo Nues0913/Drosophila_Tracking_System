@@ -7,7 +7,7 @@ from flytrack_v3.train import sha256
 
 from scripts.v3.evaluate import CONFIG
 from scripts.v3.provenance import Evidence, checkpoint_path, locate, publications
-from scripts.v3.recovery import build, chunks, rehydrate, restore_plan
+from scripts.v3.recovery import build, chunks, pending_fits, rehydrate, restore_plan
 from scripts.v3.registry import Publisher, read, write_new
 from scripts.v3.restore_study import catalogue, publish, required_units, restore
 
@@ -61,6 +61,26 @@ def test_recovery_reconstructs_published_units_once(tmp_path, capsys):
     with pytest.raises(ValueError, match="upload mismatch"):
         rehydrate(tmp_path, "alternate", parts, sha256(bundle), members)
     assert not (tmp_path / "alternate").exists()
+
+
+def test_compact_plan_preserves_unfinished_training_data_and_model_order():
+    units = {
+        "fit-VO3-s1-stage1": True,
+        "fit-VO3-s1-stage2": True,
+        "fit-VO3-s2-stage1": True,
+        "selection-VO3-s1-wind-curved": False,
+    }
+    plan = dict(units=units, remaining=["VO3", "O3"], checkpoints={"c": "digest"})
+    restored = pending_fits(plan, [1, 2, 3])
+    assert restored["todo"] == {"VO3": [2, 3], "O3": [1, 2, 3]}
+    assert restored["checkpoints"] == plan["checkpoints"]
+    assert [k for k, big in restored["units"].items() if big] == ["fit-VO3-s2-stage1"]
+    assert units["fit-VO3-s1-stage1"]
+    with pytest.raises(ValueError, match="first-stage trajectories"):
+        pending_fits(dict(plan, units={"fit-VO3-s1-stage1": False}), [1])
+    with pytest.raises(ValueError, match="first-stage head"):
+        pending_fits(dict(plan, units={"fit-VO3-s1-stage2": True}), [1])
+    assert pending_fits(dict(plan, remaining=[]), [1])["todo"] == {}
 
 
 def test_unsealed_results_and_undeclared_files(tmp_path, capsys):

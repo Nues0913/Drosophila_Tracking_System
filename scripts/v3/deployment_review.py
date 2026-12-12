@@ -189,9 +189,17 @@ def compare(planar, gazebo, cfg):
     return blocks
 
 
-def calculate(actors, planar, gazebo, expected):
+def calculate(actors, planar, gazebo, expected, origin=None):
     cfg, _ = protocol_files(expected)
     manifest = check_manifest(actors, cfg, expected, True)
+    if "origin_sha256" in manifest:
+        from scripts.v3.port_actors import link_origin
+
+        if origin is None:
+            raise ValueError("supply the sealed source for the ported actors")
+        link_origin(origin, actors, cfg, expected)
+    elif origin is not None:
+        raise ValueError("unexpected origin for a native deployment")
     a = review_engine(planar, "planar", actors, manifest, cfg, expected)
     b = review_engine(gazebo, "gazebo", actors, manifest, cfg, expected)
     groups = compare(a, b, cfg)
@@ -216,8 +224,9 @@ if __name__ == "__main__":
     for key in ("actors", "planar", "gazebo", "output"):
         p.add_argument("--" + key, required=True, type=Path)
     p.add_argument("--expected", required=True)
+    p.add_argument("--origin", type=Path)
     args = p.parse_args()
-    result = calculate(args.actors, args.planar, args.gazebo, args.expected)
+    result = calculate(args.actors, args.planar, args.gazebo, args.expected, args.origin)
     write_new(args.output, result)
     print("REVIEWED", sha256(args.output), result["pairing_passed"], result["timing_passed"])
     raise SystemExit(int(not result["passed"]))

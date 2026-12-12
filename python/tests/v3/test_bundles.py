@@ -1,17 +1,18 @@
 import json
+import zipfile
 from contextlib import contextmanager
 
 import pytest
 import torch
 from flytrack_v3.train import sha256
 
-from scripts.v3 import bundles
-from scripts.v3.evaluate import protocol_files
+from scripts.v3 import bundles, port_actors
+from scripts.v3.evaluate import CONFIG, protocol_files
 from scripts.v3.registry import write_new
 
 
-def example(folder):
-    folder.mkdir(exist_ok=True)
+def example(folder, variant="VO3"):
+    folder.mkdir(parents=True, exist_ok=True)
     base = folder / "base"
     base.mkdir()
     for key in (
@@ -38,7 +39,7 @@ def example(folder):
         folder / "model_card.json",
         dict(
             spec_version="v3",
-            variant="VO3",
+            variant=variant,
             readout="memory",
             base_manifest=parent,
             head_card=sha256(head / "model_card.json"),
@@ -116,3 +117,83 @@ def test_runtime_parity_includes_reset_and_excludes_absent_wind(monkeypatch):
     data = bundles.parity("unused", narrow="test", steps=4)
     assert set(data) == {"wind", "v1compat"}
     assert json.loads(json.dumps(data))["wind"]["max_error"] == 0 and depth == 0
+
+
+def test_portable_archive_and_cross_cpu_validation(tmp_path, monkeypatch):
+    cfg, _ = protocol_files()
+    expected = sha256(CONFIG)
+
+    def compare(folder, compact, narrow=None, steps=8):
+        return {
+            w: dict(
+                steps=steps,
+                max_error=0,
+                max_central_error=0,
+                atol=0 if narrow else 1e-6,
+                rtol=0 if narrow else 1e-5,
+            )
+            for w in cfg["worlds"]
+        }
+
+    source = tmp_path / "sealed"
+    rows = []
+    for v in ("VO3", "V3"):
+        actor = source / v / "s1"
+        models = example(actor, v)
+        files = bundles.verify_identity(actor, v, 1, models, cfg)
+        rows.append(
+            dict(
+                variant=v,
+                seed=1,
+                models=models,
+                files=files,
+                stage=2,
+                parity=compare(actor, 1, 1, 80),
+                native_parity=compare(actor, 1, steps=30),
+            )
+        )
+    (source / "private-training.log").write_text("not for the target")
+    write_new(
+        source / "deployment.json",
+        dict(
+            protocol=expected,
+            source=cfg["source"]["commit"],
+            compact="c" * 64,
+            narrow="b" * 64,
+            seal="f" * 64,
+            actors=rows,
+        ),
+    )
+    dest = tmp_path / "portable.zip"
+    digest, archive_hash = port_actors.pack(source, dest, expected)
+    assert sha256(dest) == archive_hash
+    with zipfile.ZipFile(dest) as z:
+        assert len(z.namelist()) == 23
+        assert "private-training.log" not in z.namelist()
+    compact = tmp_path / "a.so"
+    compact.write_bytes(b"other CPU")
+    narrow = tmp_path / "b.so"
+    narrow.write_bytes(b"reference")
+    monkeypatch.setattr(port_actors, "parity", compare)
+    target = tmp_path / "new"
+    with pytest.raises(ValueError, match="unexpected original"):
+        port_actors.port(source, target, expected, "d" * 64, compact, narrow)
+    assert not target.exists()
+    result = port_actors.port(source, target, expected, digest, compact, narrow)
+    assert sha256(target / "deployment.json") == result
+    check = port_actors.link_origin(source, target, cfg, expected)
+    assert check["compact"] == sha256(compact)
+    assert check["origin_sha256"] == sha256(source / "deployment.json")
+    assert check["actors"] == rows
+    with pytest.raises(FileExistsError):
+        port_actors.port(source, target, expected, digest, compact, narrow)
+    check["actors"][0]["stage"] = 1
+    p = target / "deployment.json"
+    p.write_text(json.dumps(check))
+    with pytest.raises(ValueError, match="stage"):
+        port_actors.link_origin(source, target, cfg, expected)
+    check["actors"][0]["stage"] = 2
+    check["actors"][1]["parity"]["wind"]["max_error"] = 0.1
+    p.write_text(json.dumps(check))
+    with pytest.raises(ValueError, match="parity"):
+        port_actors.link_origin(source, target, cfg, expected)

@@ -25,7 +25,10 @@ def artifact_spec(artifact_dir: str | Path) -> str:
         return "v1"
     if spec == "v3":
         if card.get("schema_version") != 2 or card.get("architecture") != "MaleCNS-ten-DN":
-            raise ValueError("Unsupported V3 artifact. Use a registered circuit-only export")
+            raise ValueError(
+                "Unsupported model card spec_version or architecture. "
+                "V3 requires a registered circuit-only export"
+            )
         return "v3"
     if spec != V2_SPEC:
         raise ValueError(f"Unsupported model card spec_version: {spec!r}")

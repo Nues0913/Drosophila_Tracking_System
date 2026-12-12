@@ -193,3 +193,16 @@ def test_strong_singleton_edges_are_accounted_for_in_count_and_weight_space():
     )
     with pytest.raises(ValueError, match="magnitudes"):
         swapped_sources(g, 1, absolute=-strengths)
+
+
+def test_saved_sources_reproduce_weighted_retention_and_reject_damaged_topology():
+    from scripts.v3.circuit_topology import retention
+
+    g = anatomy()
+    weights = np.linspace(1.0, 4.0, g.n_edges)
+    src, details = swapped_sources(g, 3903, absolute=weights)
+    report = retention(g, src, weights)
+    for name, value in report.items():
+        assert details[name] == value
+    with pytest.raises(ValueError, match="non-conserving"):
+        retention(g, np.zeros_like(src), weights)

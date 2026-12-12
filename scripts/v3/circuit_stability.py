@@ -8,57 +8,15 @@ import torch
 from flytrack_v3.circuit import (
     PRIMARY,
     STRUCTURAL,
-    changes,
-    fingerprint,
-    frozen_fingerprint,
     load_circuit,
 )
 from flytrack_v3.deterministic import MatchedInference
 from flytrack_v3.narrow import NarrowInference
-from flytrack_v3.stability import stability
+from flytrack_v3.stability import quiet
 
 from scripts.v3.circuit_audit import REGISTRY
 from scripts.v3.circuit_fit import restore_vectors
 from scripts.v3.circuit_io import write_new
-
-
-@torch.no_grad()
-def quiet(circuit):
-    p = circuit.policy
-    before = frozen_fingerprint(p), fingerprint(changes(p))
-    guard = stability(p.core)
-    voltage = p._bias_state(1, p.log_std.device)
-    blank = p.input_norm.neutral_code()
-    blocks = []
-    ok = True
-    for end in range(8, 65, 8):
-        start = voltage
-        peak = []
-        for _ in range(160):
-            voltage = p.forward_code(blank, voltage).central_state
-            peak.append(voltage.abs().max())
-        max_abs = torch.stack(peak).max()
-        ok = bool(max_abs.isfinite())
-        blocks.append(
-            dict(
-                end_s=end,
-                finite=ok,
-                max_abs=float(max_abs) if ok else None,
-                drift=float((voltage - start).abs().max()) if ok else None,
-            )
-        )
-        if not ok:
-            break
-    if before != (frozen_fingerprint(p), fingerprint(changes(p))):
-        raise ValueError("neutral replay changed weights")
-    return dict(
-        frozen=before[0],
-        dynamics=before[1],
-        recurrent=guard,
-        neutral=blocks,
-        finite_64s=ok,
-        eligible=ok and guard["certified"],
-    )
 
 
 @torch.no_grad()

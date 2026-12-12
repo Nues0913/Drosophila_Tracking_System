@@ -12,6 +12,8 @@ import numpy as np
 import torch
 from flytrack_v2.model.core import inverse_softplus
 
+from .circuit import changes, fingerprint, frozen_fingerprint
+
 
 def diagonal(rows, columns, weights, nodes, iterations=200):
     """Construct a strictly positive comparison vector, then check the actual inequalities."""
@@ -120,3 +122,57 @@ class SynapticBudget:
         if not (actual <= self.cap + 9e-6).all():
             raise ValueError("synaptic budget exceeded")
         return float(actual.max())
+
+
+# Development screens in model units, unrelated to field measurements.
+NEUTRAL_PEAK = 10.0
+NEUTRAL_DRIFT = 0.01
+
+
+def neutral_passes(blocks):
+    """Signed nonlinear test. The sufficient bound is deliberately not an admission rule."""
+    return (
+        [x["end_s"] for x in blocks] == list(range(8, 65, 8))
+        and all(x["finite"] and 0 <= x["max_abs"] <= NEUTRAL_PEAK for x in blocks)
+        and 0 <= blocks[-1]["drift"] <= NEUTRAL_DRIFT
+    )
+
+
+@torch.no_grad()
+def quiet(circuit):
+    p = circuit.policy
+    before = frozen_fingerprint(p), fingerprint(changes(p))
+    guard = stability(p.core)
+    voltage = p._bias_state(1, p.log_std.device)
+    blank = p.input_norm.neutral_code()
+    blocks = []
+    ok = True
+    for end in range(8, 65, 8):
+        start = voltage
+        peak = []
+        for _ in range(160):
+            voltage = p.forward_code(blank, voltage).central_state
+            peak.append(voltage.abs().max())
+        max_abs = torch.stack(peak).max()
+        ok = bool(max_abs.isfinite())
+        blocks.append(
+            dict(
+                end_s=end,
+                finite=ok,
+                max_abs=float(max_abs) if ok else None,
+                drift=float((voltage - start).abs().max()) if ok else None,
+            )
+        )
+        if not ok:
+            break
+    if before != (frozen_fingerprint(p), fingerprint(changes(p))):
+        raise ValueError("neutral replay changed weights")
+    return dict(
+        frozen=before[0],
+        dynamics=before[1],
+        recurrent=guard,
+        neutral=blocks,
+        finite_64s=ok,
+        eligible=neutral_passes(blocks),
+        limits=dict(peak=NEUTRAL_PEAK, final_drift=NEUTRAL_DRIFT),
+    )

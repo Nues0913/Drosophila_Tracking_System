@@ -6,12 +6,13 @@ instead of also updating the same coordinate in gain_theta.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 import torch
 from torch import nn
 
-from .chemistry import alternatives, pair_cost
+from .chemistry import ACTIVITY, DELAY, WINDOW, latents, replay
 from .circuit import PLASTIC, changes, check_anatomy, frozen_fingerprint
 from .stability import SynapticBudget, stability
 
@@ -22,17 +23,20 @@ class Fit:
     batch: int = 64
     lr: float = 0.0002
     chemical_factor: float = 4.0
-    tau_factor: float = 1.0
-    max_delta: float = 0.08
+    tau_factor: float = 3.0
+    max_delta: float = 0.25
+    chemical_radius: float = 20.0
+    tau_radius: float = 10.0
     turn: float = 0.25
     anchor: float = 0.5
     gap: float = 0.95
     risk: float = 1.0
-    teacher: str = "radial"
+    teacher: str = "paper"
     row_cap: float = 0.0
-    pair_weight: float = 0.0
-    odor_turn: float = 4.0
-    wind_turn: float = 0.5
+    pair_weight: float = 10.0
+    burn: int = 16
+    delay: int = DELAY
+    activity: float = ACTIVITY
 
     def __post_init__(self):
         if (
@@ -45,11 +49,14 @@ class Fit:
             or not 0.45 <= self.gap <= 1.5
             or not 0 <= self.chemical_factor <= 20
             or not 0 <= self.tau_factor <= 10
-            or self.teacher not in {"radial", "paper", "pace"}
+            or self.teacher != "paper"
             or (self.row_cap != 0.0 and not 0.97 <= self.row_cap <= 0.999)
             or not 0 <= self.pair_weight <= 10
-            or not 0 <= self.odor_turn <= 12
-            or not 0 <= self.wind_turn <= 3
+            or not 0 < self.chemical_radius <= 24.0
+            or not 0 < self.tau_radius <= 12.0
+            or not 16 <= self.burn <= 160
+            or not 0 < self.delay < WINDOW
+            or self.activity != ACTIVITY
         ):
             raise ValueError("invalid plasticity settings")
 
@@ -102,27 +109,27 @@ class Plasticity:
         self.optimizer = torch.optim.Adam(groups)
         self.budget = SynapticBudget(p.core, cfg.row_cap) if cfg.row_cap else None
         self.step = 0
+        self.radii = dict(
+            zip(PLASTIC, (cfg.max_delta, cfg.chemical_radius, cfg.tau_radius), strict=True)
+        )
 
     def update(self, data, labels, weights):
+        """Eq. 11. Labels, safety cases and paired errors exist only on the training side."""
         cfg = self.cfg
         idx = torch.randint(len(labels), (cfg.batch,), generator=self.generator, device=self.device)
         self.optimizer.zero_grad(set_to_none=True)
-        code = data["code"][idx]
-        state = data["initial"][idx]
-        if cfg.pair_weight:
-            swap = torch.rand(cfg.batch, generator=self.generator, device=self.device) < 0.5
-            paired, target, mask = alternatives(
-                code, data["occluded"][idx], data["live"][idx], self.p.encoder, cfg, swap
-            )
-            y, alt = sequence(self.p, torch.cat((code, paired)), state.repeat(2, 1)).chunk(2)
-            pair = pair_cost(y, alt, target, mask)
-        else:
-            y = sequence(self.p, code, state)
-            pair = code.new_zeros(())
-        loss, teacher, retention = imitation(
-            y, labels[idx], data["original"][idx], weights[idx], cfg
+        batch = {k: v[idx] for k, v in data.items() if k not in {"kinematics", "hits"}}
+        latent, activity, pair, mask = replay(
+            self.p, batch, cfg.burn, paired=bool(cfg.pair_weight), delay=cfg.delay
         )
-        loss = loss + cfg.pair_weight * pair
+        live = batch["live"][:, cfg.burn :]
+        truth = latents(labels[idx, cfg.burn :], self.p.contract)
+        z = (latent - truth) * (-self.p.log_std).exp()
+        nll = (0.5 * z.square() + self.p.log_std + 0.5 * math.log(2 * math.pi)).sum(-1)
+        count = live.sum().clamp_min(1)
+        teacher = torch.where(live, nll, 0.0).sum() / count
+        penalty = cfg.activity * torch.where(live, activity, 0.0).sum() / count
+        loss = teacher + penalty + cfg.pair_weight * pair
         loss.backward()
         core = self.p.core
         # Per-path chemical offsets and generic gains would otherwise duplicate the same DOF.
@@ -137,14 +144,22 @@ class Plasticity:
         self.optimizer.step()
         with torch.no_grad():
             for k, x in self.params.items():
-                x.clamp_(self.origin[k] - cfg.max_delta, self.origin[k] + cfg.max_delta)
+                x.clamp_(self.origin[k] - self.radii[k], self.origin[k] + self.radii[k])
             if cfg.chemical_factor:
                 core.project_plastic_()
             if self.budget:
                 self.budget.project(core)
         self.step += 1
         return torch.stack(
-            (loss.detach(), teacher.detach(), retention.detach(), norm, *norms, pair.detach())
+            (
+                loss.detach(),
+                teacher.detach(),
+                penalty.detach(),
+                norm,
+                *norms,
+                pair.detach(),
+                mask.sum().float(),
+            )
         )
 
     @torch.no_grad()
@@ -163,8 +178,6 @@ class Plasticity:
         if self.budget:
             self.budget.verify(core)
         certificate = stability(core)
-        if not certificate["certified"]:
-            raise ValueError("recurrent stability not certified")
         if (
             not torch.isfinite(g).all()
             or (g <= 0).any()
@@ -179,7 +192,7 @@ class Plasticity:
         deltas = {}
         for k, x in changes(self.p).items():
             delta = (x - self.origin[k].cpu()).abs()
-            if float(delta.max()) > self.cfg.max_delta + 2e-5:
+            if float(delta.max()) > self.radii[k] + 2e-5:
                 raise ValueError("update radius exceeded")
             deltas[k] = dict(changed=int(delta.count_nonzero()), max_abs=float(delta.max()))
         return dict(

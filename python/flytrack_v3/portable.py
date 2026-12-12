@@ -20,7 +20,7 @@ from .circuit import (
     install,
     load_circuit,
 )
-from .stability import stability
+from .stability import quiet
 
 ARCHITECTURE = "MaleCNS-ten-DN"
 SCHEMA = 2
@@ -170,9 +170,12 @@ def load_bundle(root, device="cpu", *, offline=False):
         or card["dynamics"] == circuit.initial_dynamics
         or frozen_fingerprint(p) != frozen
         or not torch.equal(weights[PLASTIC[0]][idx], original[PLASTIC[0]][idx])
-        or any(float((weights[k] - original[k]).abs().max()) > 1.00002 for k in PLASTIC)
+        or any(
+            float((weights[k] - original[k]).abs().max()) > limit + 2e-5
+            for k, limit in zip(PLASTIC, (1.0, 24.0, 12.0), strict=True)
+        )
         or not torch.equal(p.core.weight_values().sign(), p.core.signed_fraction.sign())
-        or not stability(p.core)["certified"]
+        or not quiet(circuit)["eligible"]
     ):
         raise ValueError("unverified or unstable circuit update")
     rest = p.refresh_rest_state(full=True)

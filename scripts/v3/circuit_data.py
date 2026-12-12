@@ -12,7 +12,9 @@ from pathlib import Path
 
 import torch
 from flytrack_core.contracts import file_sha256
+from flytrack_v2.train.data import pair_assignment, pair_transform
 from flytrack_v2.world.teacher import OcclusionTeacher, PrivilegedTeacher
+from flytrack_v3.chemistry import DETECT, WINDOW, present
 from flytrack_v3.circuit import changes, fingerprint, frozen_fingerprint, observations
 from flytrack_v3.diagnostics import kinematics
 
@@ -35,7 +37,8 @@ def collect(circuit, out, world, counts, offset, demo, chunk, revision, *, steps
         len(counts) != 4
         or min(counts) < 0
         or not 0 <= demo <= 1
-        or chunk < 1
+        or chunk < 80
+        or chunk % WINDOW
         or not 0 < steps <= 1200
         or steps % chunk
     ):
@@ -52,35 +55,76 @@ def collect(circuit, out, world, counts, offset, demo, chunk, revision, *, steps
     ]
     sim = simulation(circuit.contract, world, cfg["motions"], labels, device)
     obs = sim.reset(None, torch.tensor(seeds, device=device))
-    teacher = OcclusionTeacher(PrivilegedTeacher(circuit.contract))
+    teacher = OcclusionTeacher(PrivilegedTeacher(circuit.contract), walls=sim.walls, detect=DETECT)
+    kinds, factors = (x.to(device) for x in pair_assignment([world], n))
     teacher_state = teacher.initial_state(n, device)
     motion = sim._state["wander"].clone()
     p = Path(out)
     p.mkdir(parents=True, exist_ok=False)
     rng = torch.Generator(device=device).manual_seed(seeds[0])
-    sampled = torch.rand(n, 2, device=device, generator=rng)
-    demonstrate = sampled[:, 0] < demo
-    gap = 0.55 + sampled[:, 1] * 0.8
+    # Change the assignment phase per round without changing its proportions.
+    permutation = torch.randperm(n, device=device, generator=rng)
+    kinds, factors = kinds[permutation], factors[permutation]
     policy.refresh_rest_state(full=True)
     sensory, voltage = circuit.initial_state(n, device)
-    record = dict(code=[], kinematics=[], live=[], occluded=[], teacher=[], original=[], hits=[])
+    record = dict(
+        code=[],
+        kinematics=[],
+        live=[],
+        occluded=[],
+        teacher=[],
+        original=[],
+        hits=[],
+        raw_odor=[],
+        odor_valid=[],
+        case=[],
+        case_pair=[],
+        chemical=[],
+        teacher_pair=[],
+        demonstrated=[],
+        kind=[],
+    )
     starts = []
     live = torch.ones(n, dtype=torch.bool, device=device)
     for t in range(steps):
         if not t % chunk:
             starts.append(voltage)
         # This is the exact frozen sensor encoder and deployed central pathway.
-        code, sensory = policy.sense(observations(obs, circuit.contract), sensory)
+        state_before = sensory
+        code, sensory = policy.sense(observations(obs, circuit.contract), state_before)
         step = policy.forward_code(code, voltage)
         voltage = step.central_state
         action = step.dist.mode()
         truth = sim.privileged()
         d, b, closing, outward = kinematics(truth)
+        past = teacher_state
         label, teacher_state = teacher.act(
             truth, obs, truth["agent_velocity"], teacher_state, limit_acceleration=False
         )
-        demo_action = command(d, b, outward, gap)
-        behavior = torch.where(demonstrate[:, None], demo_action, action)
+        shown = pair_transform(obs, kinds, factors, circuit.contract.antenna_angle_deg)
+        hidden = truth["occluded"].bool()
+        shown = {
+            k: torch.where(hidden[:, None], shown[k], v) if k in {"wind", "odor"} else v
+            for k, v in obs.items()
+        }
+        alt_label, _ = teacher.act(
+            truth, shown, truth["agent_velocity"], past, limit_acceleration=False
+        )
+        # Replay the actual ORN adaptation under sustained intensity changes.
+        # This branch shares the visual stream but never advances the acting state.
+        if t % WINDOW == 0:
+            alt_sensory = state_before
+        altered, alt_sensory = policy.sense(shown, alt_sensory)
+        record["raw_odor"].append(obs["odor"].clone())
+        record["odor_valid"].append(obs["valid"][:, 2].clone())
+        record["case"].append(teacher.cases(truth, obs))
+        record["case_pair"].append(teacher.cases(truth, shown))
+        record["kind"].append(kinds)
+        record["chemical"].append(altered[:, policy.encoder.chemical_columns].clone())
+        record["teacher_pair"].append(alt_label.float())
+        demonstrate = torch.rand(n, device=device, generator=rng) < demo
+        record["demonstrated"].append(demonstrate)
+        behavior = torch.where(demonstrate[:, None], label, action)
         result = sim.step(behavior)
         record["code"].append(code)
         record["kinematics"].append(torch.stack((d, b, closing, outward), dim=1).float())
@@ -117,8 +161,14 @@ def collect(circuit, out, world, counts, offset, demo, chunk, revision, *, steps
         offset=offset,
         motion_wander=motion.cpu().tolist(),
         demo=demo,
-        demonstrated=demonstrate.cpu().tolist(),
-        demo_gap=gap.cpu().tolist(),
+        collection="observation-dagger-v1",
+        detect=teacher.detect,
+        pair_window=WINDOW,
+        walls=list(sim.walls),
+        teacher_actions=int(data["demonstrated"][valid].sum()),
+        case_counts=torch.bincount(data["case"][valid].long(), minlength=4).tolist(),
+        assignments=kinds.tolist(),
+        factors=factors.tolist(),
         samples=int(valid.sum()),
         contact=int((data["hits"][valid] > 0).sum()),
         occluded=int(data["occluded"][valid].sum()),
@@ -139,6 +189,28 @@ def collect(circuit, out, world, counts, offset, demo, chunk, revision, *, steps
     return meta
 
 
+def validate_pairs(data, meta):
+    mask = data["live"]
+    case, other = data["case"], data["case_pair"]
+    occluded = data["occluded"]
+    found = present(data["raw_odor"], data["odor_valid"])
+    if (
+        case.dtype != torch.uint8
+        or other.dtype != torch.uint8
+        or case.shape != mask.shape
+        or other.shape != mask.shape
+        or data["chemical"].shape != (*mask.shape, 6)
+        or data["teacher_pair"].shape != (*mask.shape, 2)
+        or bool(((case > 3) | (other > 3)).any())
+        or not torch.equal(case != 0, occluded)
+        or not torch.equal(other != 0, occluded)
+        or not torch.equal(case == 3, other == 3)
+        or not torch.equal(case == 1, occluded & found & (case != 3))
+        or torch.bincount(case[mask].long(), minlength=4).tolist() != meta["case_counts"]
+    ):
+        raise ValueError("mismatched teacher cases or raw receptor samples")
+
+
 def training_set(circuit, folders, device):
     cfg, _ = settings()
     policy = circuit.policy
@@ -151,7 +223,10 @@ def training_set(circuit, folders, device):
         seeds = episode_numbers(cfg, "collect", policy.config.init_seed, m["offset"], n)
         keys = {(m["world"], s) for s in seeds}
         if (
-            m["split"] != "collect"
+            m.get("collection") != "observation-dagger-v1"
+            or m.get("detect") != DETECT
+            or m.get("pair_window") != WINDOW
+            or m["split"] != "collect"
             or m["protocol"] != file_sha256(DEV)
             or m["parent"] != circuit.parent_digest
             or m["frozen"] != frozen
@@ -181,9 +256,16 @@ def training_set(circuit, folders, device):
             or any(not x.isfinite().all() for x in sample.values())
         ):
             raise ValueError("invalid training tensor")
+        validate_pairs(sample, m)
         episode_live = live.view(-1, n, m["chunk"]).transpose(0, 1).reshape(n, -1)
         if not episode_live[:, 0].all() or (episode_live[:, 1:] & ~episode_live[:, :-1]).any():
             raise ValueError("training sequence crosses an automatic reset")
+        # Preserve the location of each chunk for deterministic state refresh.
+        sample["block"] = torch.arange(len(live)) // n
+        sample["row"] = torch.arange(len(live)) % n + sum(
+            len(prev["episodes"]) for prev in manifests
+        )
+        sample["world"] = torch.full((len(live),), cfg["worlds"].index(m["world"]))
         parts.append({k: x[live[:, 0]] for k, x in sample.items()})
         manifests.append(m)
     if not parts:
@@ -196,6 +278,9 @@ def target(batch, gap=0.94, risk=1.0, teacher="radial"):
     """Supervisory signals only. All sensor inputs to the policy come from batch['code']."""
     if not (0.45 <= gap <= 1.5 and math.isfinite(risk) and 0 <= risk <= 10):
         raise ValueError("invalid teacher configuration")
+    if teacher == "paper" and "case" in batch:
+        # No geometric quantity may enter the observation loss or its weights.
+        return batch["teacher"], batch["live"].float()
     d, b, closing, outward = batch["kinematics"].unbind(dim=2)
     if teacher == "pace":
         # Training-only teacher. For aligned approaches, match the target's

@@ -46,3 +46,13 @@ def test_budget_limits_shared_excitatory_and_inhibitory_magnitudes():
     assert Fit(row_cap=0.99).row_cap == 0.99
     with pytest.raises(ValueError, match="plasticity"):
         Fit(row_cap=1)
+
+
+def test_neutral_screen_requires_all_signed_blocks_and_rejects_drift():
+    from flytrack_v3.stability import neutral_passes
+
+    safe = [dict(finite=True, end_s=t, max_abs=0.82, drift=0.001) for t in range(8, 65, 8)]
+    assert neutral_passes(safe)
+    assert not neutral_passes(safe[:-1])
+    for bad in (dict(finite=False), dict(drift=0.12), dict(max_abs=1e6)):
+        assert not neutral_passes([*safe[:-1], {**safe[-1], **bad}])

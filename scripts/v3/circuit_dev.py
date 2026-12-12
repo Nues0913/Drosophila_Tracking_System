@@ -44,10 +44,11 @@ def arguments():
         cli.add_argument("--offset", type=int, default=0)
     gather.add_argument("--counts", nargs=4, type=int, required=True)
     gather.add_argument("--demo", type=float, default=0.25)
-    gather.add_argument("--chunk", type=int, default=24)
+    gather.add_argument("--chunk", type=int, default=80)
     gather.add_argument("--steps", type=int, default=1200)
     optimize.add_argument("--data", nargs="+", type=Path, required=True)
     optimize.add_argument("--resume", type=Path)
+    optimize.add_argument("--start", type=Path)
     optimize.add_argument("--updates", type=int, required=True)
     optimize.add_argument("--every", type=int, default=64)
     for field in dataclasses.fields(Fit):
@@ -121,6 +122,7 @@ def main():
                 args.every,
                 args.revision,
                 resume=args.resume,
+                start=args.start,
             )
         elif args.phase == "evaluate":
             evaluate(

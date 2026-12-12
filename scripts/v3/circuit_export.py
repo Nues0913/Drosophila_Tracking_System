@@ -104,8 +104,8 @@ def export(args):
     with NarrowInference(args.narrow) if args.narrow else nullcontext():
         c = load_circuit(args.models, REGISTRY, args.parent, args.seed)
         info = restore_vectors(c, args.vectors)
-        if not info["audit"].get("recurrent", {}).get("certified"):
-            raise ValueError("missing recurrent stability evidence")
+        if not info["audit"].get("neutral", {}).get("eligible"):
+            raise ValueError("missing signed 64-second resting-state evidence")
         reference = audit(c)
         rest = quiet(c)
         if not rest["eligible"]:

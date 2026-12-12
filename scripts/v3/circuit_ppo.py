@@ -109,6 +109,15 @@ def separate(p, teacher, critic, optimizer):
         raise ValueError("actor, critic and teacher must be independent")
 
 
+def anchor_identity(mode, variant, parent, student):
+    """Bind KL to the requested immutable policy, separate from the PPO warm start."""
+    if mode == "stage1":
+        return dict(mode=mode, dynamics=student)
+    if mode == "vo2" and variant == "VO2" and parent != student:
+        return dict(mode=mode, dynamics=parent)
+    raise ValueError("expected an independent VO2 reference or Stage 1")
+
+
 def restrict(learner):
     """The three V3 parameter groups and bounds apply at every PPO minibatch."""
     p = learner.p
@@ -333,10 +342,22 @@ def run(args):
         if not evidence["gate"]["eligible"]:
             raise ValueError(f"rejected before PPO: {evidence['gate']}")
         retention = dict(gate=evidence["gate"], archives=evidence["evidence"]["files"])
-    teacher = build()
-    restore_vectors(teacher, args.start)
-    teacher = teacher.policy.requires_grad_(False)
-    stage1_weights = changes(teacher)
+    stage1_weights = changes(p)
+    anchor = anchor_identity(args.anchor, args.parent, circuit.initial_dynamics, source["dynamics"])
+    reference = build()
+    if anchor["mode"] == "stage1":
+        restore_vectors(reference, args.start)
+    teacher = reference.policy.requires_grad_(False)
+    if (
+        reference.parent_digest != circuit.parent_digest
+        or fingerprint(stage1_weights) != source["dynamics"]
+        or fingerprint(changes(teacher)) != anchor["dynamics"]
+        or frozen_fingerprint(teacher) != frozen_fingerprint(p)
+    ):
+        raise ValueError("wrong reference, Stage 1 or fixed readout")
+    print(
+        "KL_REFERENCE", anchor["mode"], anchor["dynamics"], "START", source["dynamics"], flush=True
+    )
     restrict(learner)
     critic = Critic(CRITIC_FEATURES, cfg["critic_hidden"]).to(device)
     critic_optimizer = torch.optim.Adam(critic.parameters(), lr=cfg["critic_lr"])
@@ -361,6 +382,7 @@ def run(args):
         original=source["dynamics"],
         frozen=frozen_fingerprint(p),
         stage1=file_sha256(args.start / "model_card.json"),
+        kl_reference=anchor,
         retention=retention,
         data=[m["sha256"] for m in probes],
         collection_seed=seed,
@@ -423,7 +445,8 @@ def run(args):
         if (
             actor != step_count(learner.optimizer)
             or critic_steps != step_count(critic_optimizer)
-            or fingerprint(changes(teacher)) != identity["original"]
+            or fingerprint(changes(teacher)) != identity["kl_reference"]["dynamics"]
+            or fingerprint(stage1_weights) != identity["original"]
             or frozen_fingerprint(teacher) != identity["frozen"]
         ):
             raise ValueError("optimizer or teacher mismatch")
@@ -498,6 +521,7 @@ if __name__ == "__main__":
     parser.add_argument("--resume", type=Path)
     parser.add_argument("--revision", required=True)
     parser.add_argument("--parent", choices=PRIMARY + STRUCTURAL, default="VO2")
+    parser.add_argument("--anchor", choices=("stage1", "vo2"), default="stage1")
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cuda")
     for name, val in (
         ("seed", 1),

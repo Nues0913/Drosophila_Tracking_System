@@ -14,12 +14,25 @@ from torch import nn
 from scripts.v3.circuit_export import completed
 from scripts.v3.circuit_ppo import (
     ALGORITHM,
+    anchor_identity,
     check_history,
     check_kl,
     parameters,
     restrict,
     separate,
 )
+
+
+def test_vo2_kl_anchor_is_not_the_actor_or_the_rollback_baseline():
+    parent = "unmodified"
+    start = "qualified_student"
+    assert anchor_identity("vo2", "VO2", parent, start) == dict(mode="vo2", dynamics=parent)
+    assert anchor_identity("stage1", "VO2", parent, start)["dynamics"] == start
+    for variant, initial in (("RW2", start), ("ER2", start), ("VO2", parent)):
+        with pytest.raises(ValueError):
+            anchor_identity("vo2", variant, parent, initial)
+    with pytest.raises(ValueError):
+        anchor_identity("unregistered", "VO2", parent, start)
 
 
 def test_paper_warmup_and_development_budget():

@@ -120,6 +120,33 @@ def simulator(context, share, gz_share):
     ]
 
 
+def sensor_bridge(context, share):
+    period = int(context.perform_substitution(LaunchConfiguration("clock_ms")))
+    relay = period > 1
+    nodes = [
+        Node(
+            package="ros_gz_bridge",
+            executable="parameter_bridge",
+            name="sensor_bridge",
+            parameters=[
+                {"use_sim_time": not relay, "config_file": str(share / "config/bridge.yaml")}
+            ],
+            remappings=[("/clock", "/flytrack/raw_clock")] if relay else [],
+            output="screen",
+        )
+    ]
+    if relay:
+        nodes.append(
+            Node(
+                package="flytrack_bringup",
+                executable="clock_relay",
+                parameters=[{"period_ms": period}],
+                output="screen",
+            )
+        )
+    return nodes
+
+
 def generate_launch_description():
     share = Path(get_package_share_directory("flytrack_bringup"))
     gz_share = Path(get_package_share_directory("ros_gz_sim"))
@@ -174,15 +201,8 @@ def generate_launch_description():
             DeclareLaunchArgument("demo_camera_rate", default_value="15"),
             DeclareLaunchArgument("demo_output_dir", default_value="/workspace/runs/demo_frames"),
             OpaqueFunction(function=simulator, args=[share, gz_share]),
-            Node(
-                package="ros_gz_bridge",
-                executable="parameter_bridge",
-                name="sensor_bridge",
-                parameters=[
-                    {"use_sim_time": True, "config_file": str(share / "config/bridge.yaml")}
-                ],
-                output="screen",
-            ),
+            DeclareLaunchArgument("clock_ms", default_value="1", choices=["1", "2", "5", "10"]),
+            OpaqueFunction(function=sensor_bridge, args=[share]),
             Node(
                 package="ros_gz_bridge",
                 executable="parameter_bridge",

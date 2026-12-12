@@ -66,6 +66,12 @@ def run(args):
     }
 
     def start(name, command):
+        if args.policy_cpu is not None:
+            available = os.sched_getaffinity(0)
+            if args.policy_cpu not in available or len(available) < 2:
+                raise ValueError("Need an available policy CPU and at least one other CPU")
+            cpus = {args.policy_cpu} if name == "policy" else available - {args.policy_cpu}
+            command = ["taskset", "-c", ",".join(map(str, sorted(cpus))), *command]
         manifest["commands"][name] = command
         (out / "launch.json").write_text(json.dumps(manifest, indent=2) + "\n")
         with (out / f"{name}.log").open("x") as f:
@@ -126,6 +132,7 @@ def run(args):
                 f"seed:={args.base}",
                 f"training_seed:={seed}",
                 f"max_episodes:={args.episodes}",
+                f"clock_ms:={args.clock_ms}",
                 f"episode_seconds:={args.seconds:g}",
                 f"world:={args.world}",
                 f"sensor_contract:={contract}",
@@ -135,6 +142,8 @@ def run(args):
         start_time = time.monotonic()
         last = 0
         while time.monotonic() - start_time < args.timeout:
+            if "process has died" in (out / "sim.log").read_text(errors="replace"):
+                raise RuntimeError("Gazebo launch reported a failed worker")
             if any(p.poll() is not None for p in workers):
                 raise RuntimeError("A ROS worker exited before completion")
             if path.is_file():
@@ -178,5 +187,7 @@ if __name__ == "__main__":
     parser.add_argument("--base", type=int, required=True)
     parser.add_argument("--episodes", type=int, required=True)
     parser.add_argument("--seconds", type=float, default=60)
+    parser.add_argument("--policy-cpu", type=int)
+    parser.add_argument("--clock-ms", type=int, choices=(1, 2, 5, 10), default=1)
     parser.add_argument("--timeout", type=float, default=1800)
     run(parser.parse_args())

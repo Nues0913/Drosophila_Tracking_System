@@ -49,24 +49,7 @@ git rev-parse HEAD
 
 ### Colab CLI 作業順序
 
-在專案根目錄以 `colab --auth=adc` 執行。先記下既有執行階段，再為本次任務選一個未使用的名稱。本次使用 T4。下例自動產生名稱，若與清單中的名稱相同，先換名再建立。
-
-```bash
-colab --auth=adc sessions
-SESSION="flytrack-v3-$(date -u +%Y%m%d-%H%M%S)"
-colab --auth=adc new --session "$SESSION" --gpu T4
-colab --auth=adc drivemount --session "$SESSION" /content/drive
-```
-
-- 若 Google 需要瀏覽器授權，把 CLI 當次提供的連結直接交給使用者，收到回覆後再繼續。不可將連結、授權碼或憑證保存到專案文件或實驗日誌。
-- 先確認掛載成功，再於 `/content/drive/MyDrive/` 下的本次專屬目錄建立測試檔、寫入、關閉並重新讀取核對。未通過時不得訓練，避免把暫存磁碟的同名目錄當作 Drive。
-- Codex 準備遠端程式、資料與相依套件，核對 GPU 型號、來源和校驗碼。訓練期間保存可續跑的 checkpoint 及必要狀態。完成後核對 Drive 上的檔案再釋放資源。
-- 成功、失敗或取消都只停止本次確實建立的執行階段。重查清單，確認該名稱已消失。禁止使用 `--all` 或停止其他工作。
-
-```bash
-colab --auth=adc stop --session "$SESSION"
-colab --auth=adc sessions
-```
+依 [AGENTS.md 的 Colab 與 Google Drive 流程](AGENTS.md#colab-與-google-drive)操作。先在本機驗證 rclone 讀寫，再申請 T4。訓練期間定期同步 checkpoint，完成後核對存檔並釋放本次建立的資源。
 
 ## 4. 實驗與自我檢核
 

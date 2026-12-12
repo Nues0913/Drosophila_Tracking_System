@@ -1,0 +1,34 @@
+# FlyTrack V3
+
+遵循 [V3 工作規範](AGENT_TEAM_WORKFLOW.md)。開始工作前確認分支與既有修改，僅在 `v3` 寫入。
+
+## Colab 與 Google Drive
+
+在專案根目錄用 `colab --auth=adc` 管理 Colab。Google Drive 由本機的 rclone 遠端 `flytrack:` 負責，沿用已保存的 OAuth 授權。跳過 `colab drivemount`。授權範圍為 `drive.file`，請用同一個 rclone 用戶端建立與讀取檔案。憑證留在本機，禁止上傳到 Colab、寫入 Git 或實驗日誌。
+
+### 申請 GPU 前
+
+1. 用 `colab --auth=adc sessions` 記下現有執行階段。準備好程式、資料、相依套件與獨立的執行識別碼。
+2. 用 `rclone listremotes` 確認有 `flytrack:`。在 `flytrack:Drosophila_Tracking_System/v3/<run-id>/` 用 `rclone copyto` 上傳唯一命名的測試檔，下載到另一個本機路徑並比對 SHA-256，再用 `rclone deletefile` 清理該測試檔。失敗時先排查本機連線及設定，只有授權確實失效才請使用者重新授權。
+3. 讀寫驗證通過後，用 `SESSION="flytrack-v3-$(date -u +%Y%m%d-%H%M%S)"` 產生名稱，確認未占用再執行 `colab --auth=adc new --session "$SESSION" --gpu T4`。核對實際 GPU 型號，記錄建立成功的名稱及負責釋放的 agent。
+
+### 保存與續訓
+
+訓練期間由本機定期抓回已寫完的 checkpoint，依完成步數分目錄保存。每次都核對 Colab、本機與 Drive 讀回檔案的 SHA-256，保留上一份已驗證的 checkpoint。同步設定、進度、日誌和校驗碼，便於交接。
+
+以下在本機執行。`REMOTE_CKPT` 和 `CKPT_SHA256` 分別是 Colab 上已完成的檔案路徑和該版本的 SHA-256。`LOCAL_CKPT` 是本次下載的新檔案路徑，`RUN_ID` 和 `STEP` 對應該次訓練及存檔步數。每步成功後再進行下一步。
+
+```bash
+DRIVE_CKPT="flytrack:Drosophila_Tracking_System/v3/${RUN_ID}/${STEP}/checkpoint.pt"
+colab --auth=adc download --session "$SESSION" "$REMOTE_CKPT" "$LOCAL_CKPT"
+printf '%s  %s\n' "$CKPT_SHA256" "$LOCAL_CKPT" | sha256sum --check
+rclone copyto "$LOCAL_CKPT" "$DRIVE_CKPT" --immutable --checksum
+rclone copyto "$DRIVE_CKPT" "$LOCAL_CKPT.readback"
+printf '%s  %s\n' "$CKPT_SHA256" "$LOCAL_CKPT.readback" | sha256sum --check
+```
+
+續訓時從 Drive 下載已驗證的版本，核對 SHA-256、設定、seed 與進度，再用 `colab --auth=adc upload --session "$SESSION" "$LOCAL_CKPT" "$REMOTE_CKPT"` 傳回 Colab。交接時提供執行識別碼、Drive 路徑、校驗碼與最後完成步數。
+
+### 釋放資源
+
+完成後確認最後一次同步。同步失敗時先取回可用的完整檔案，保留本機副本供重試，避免讓 T4 閒置等待授權。成功、失敗或取消時，只對本次確實建立且仍由自己負責的執行階段執行 `colab --auth=adc stop --session "$SESSION"`，再用 `colab --auth=adc sessions` 確認已消失。禁止使用 `--all` 或中斷其他任務。

@@ -8,6 +8,8 @@ FlyTrack 以 MaleCNS v1.0 子圖與 flyvis 視覺前端建立追蹤策略，在 
 
 新版沿用論文的感測編碼、MaleCNS 循環迴路及指定下降神經元讀出。訓練直接調整迴路內的生理參數。先驗證資訊流與狀態，再比較碰撞、整回合成功率和遮蔽記憶，並以神經元消融、切斷連線和破壞結構檢驗學到的功能。詳見[研究邊界](docs/v3/MEMORY.md)。
 
+可從[推論模型](python/flytrack_v3/circuit.py)追查感測到動作的路徑，從[訓練實作](python/flytrack_v3/plasticity.py)核對容許更新的三組參數，從[干預實作](python/flytrack_v3/lesions.py)核對切斷與對照。第 2 輪已有小規模開發結果，特定連線的必要性尚未證明。
+
 [實驗狀態與驗收表](docs/v3/status.md) · [實驗計劃書](docs/v3/大實驗計劃書.md) · [調研與歷史重算](docs/v3/調研.md) · [重現指南](docs/v3/重現指南.md) · [工作規範](AGENT_TEAM_WORKFLOW.md)
 
 ## 已交付版本

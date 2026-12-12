@@ -15,7 +15,14 @@ import numpy as np
 import torch
 from flytrack_core.contracts import file_sha256
 from flytrack_v3.circuit import changes, fingerprint, frozen_fingerprint, load_circuit
-from flytrack_v3.lesions import Perturbation, cells, matched_cells, matched_edges, pathway
+from flytrack_v3.lesions import (
+    Perturbation,
+    cells,
+    feedback_sets,
+    matched_cells,
+    matched_edges,
+    pathway,
+)
 from flytrack_v3.narrow import NarrowInference
 
 from scripts.v3.circuit_audit import REGISTRY, identical
@@ -46,6 +53,7 @@ def cases(graph, motor, cfg):
             yield f"matched_cut/{source}-{dest}/{seed}", None if ids is None else dict(cut=ids)
     for seed in cfg["graph_seeds"]:
         yield f"rewire/{seed}", dict(swap=seed)
+    yield from feedback_sets(graph, "PFNa", cfg["graph_seeds"]).items()
 
 
 def response(policy, codes, initial, trial=None):

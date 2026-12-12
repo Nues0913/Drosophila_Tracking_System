@@ -103,7 +103,88 @@ def matched_edges(graph, targets, seed):
     return np.sort(chosen)
 
 
-def swapped_sources(graph, seed, passes=3):
+def feedback_sets(graph, cell_type, seeds):
+    """Cut one arm of measured two-neuron cycles, conditional on local controls.
+
+    At most one slot per recipient. For a given slot, controls terminate at
+    that same neuron and have matching type, side, sign and synapse ratio
+    within [0.8, 1.25]. They lack the direct return projection. Longer return
+    paths may remain in either group. Do not cut both arms of the same cycle.
+    """
+    family = pathway(graph, cell_type, cell_type)
+    pre, post, counts = graph.pre, graph.post, graph.synapse_count
+    slots = {(int(pre[i]), int(post[i])): int(i) for i in family}
+    if len(slots) != len(family):
+        raise ValueError("duplicate intra-type connections")
+    reverse = {i: slots[b, a] for (a, b), i in slots.items() if (b, a) in slots and a != b}
+    possible = {}
+    for i in sorted(reverse):
+        same_post = family[post[family] == post[i]]
+        source = pre[same_post]
+        ratio = counts[same_post] / counts[i]
+        keep = (
+            (source != post[i])
+            & (graph.side[source] == graph.side[pre[i]])
+            & (graph.sign[source] == graph.sign[pre[i]])
+            & (ratio >= 0.8)
+            & (ratio <= 1.25)
+        )
+        candidates = [int(t) for t in same_post[keep] if t not in reverse]
+        if candidates:
+            possible[i] = sorted(
+                candidates, key=lambda t: (abs(np.log(counts[t] / counts[i])), int(t))
+            )[:3]
+    chosen, used = [], set()
+
+    def priority(k):
+        difference = np.abs(np.log(counts[possible[k]] / counts[k]))
+        return -len(possible[k]), float(difference.mean()), -int(counts[k]), k
+
+    for i in sorted(possible, key=priority):
+        if int(post[i]) in used or reverse[i] in chosen:
+            continue
+        chosen.append(i)
+        used.add(int(post[i]))
+    if not chosen:
+        raise ValueError("no anatomical match for a reciprocal projection")
+    chosen = np.array(sorted(chosen))
+    base = dict(
+        type=cell_type,
+        within_type_edges=len(family),
+        reciprocal_edges=len(reverse),
+        matchable=len(possible),
+        selected=len(chosen),
+        returns=[reverse[i] for i in chosen],
+        return_synapses=[int(counts[reverse[i]]) for i in chosen],
+        body_pairs=graph.node_ids[np.stack((pre[chosen], post[chosen]), axis=1)].tolist(),
+        candidates=[len(possible[i]) for i in chosen],
+    )
+    result = {f"feedback/{cell_type}": dict(cut=chosen, loop={**base, "control": False})}
+    for seed in seeds:
+        rng = np.random.default_rng(seed)
+        # Minimise aggregate synapse imbalance among 256 independent
+        # draws per seed. Use only anatomy, never trajectories or rewards.
+        draws = np.stack([rng.choice(possible[i], 256) for i in chosen], axis=1)
+        imbalance = np.abs(counts[draws].sum(1) - counts[chosen].sum())
+        matched = draws[imbalance.argmin()]
+        if not np.array_equal(post[chosen], post[matched]) or set(matched) & set(reverse):
+            raise ValueError("invalid feedback control")
+        result[f"matched_feedback/{cell_type}/{seed}"] = dict(
+            cut=matched,
+            loop={
+                **base,
+                "control": True,
+                "seed": seed,
+                "ratios": (counts[matched] / counts[chosen]).tolist(),
+                "matched_body_pairs": graph.node_ids[
+                    np.stack((pre[matched], post[matched]), axis=1)
+                ].tolist(),
+            },
+        )
+    return result
+
+
+def swapped_sources(graph, seed, passes=3, *, absolute=None):
     """Double-edge swaps with exact degree, side, sign and synapse conservation."""
     if not isinstance(passes, int) or passes < 0:
         raise ValueError("swap passes must be a nonnegative integer")
@@ -143,11 +224,38 @@ def swapped_sources(graph, seed, passes=3):
         )
     ):
         raise ValueError("connectivity control violated graph invariants")
-    retained = sum(int(e) in pairs for e in (graph.pre * n + graph.post))
+    retained = np.array([int(e) in pairs for e in (graph.pre * n + graph.post)])
+    singleton = np.bincount(group)[group] == 1
+    if absolute is not None:
+        absolute = np.asarray(absolute, dtype=np.float64)
+        if (
+            absolute.shape != pre.shape
+            or (absolute < 0).any()
+            or not np.isfinite(absolute).all()
+            or absolute.sum() <= 0
+        ):
+            raise ValueError("expected nonnegative finite edge magnitudes")
+
+    def share(mask):
+        counts = graph.synapse_count.astype(np.int64)
+        return dict(
+            edges=int(mask.sum()),
+            edge_fraction=float(mask.mean()),
+            synapses=int(counts[mask].sum()),
+            synapse_fraction=float(counts[mask].sum() / counts.sum()),
+            absolute_weight_fraction=(
+                float(absolute[mask].sum() / absolute.sum()) if absolute is not None else None
+            ),
+        )
+
     return pre, dict(
         swaps=swaps,
-        changed_edges=graph.n_edges - retained,
+        changed_edges=graph.n_edges - int(retained.sum()),
         changed_slots=int((pre != graph.pre).sum()),
+        singleton=share(singleton),
+        unchanged_slots=share(pre == graph.pre),
+        retained_connections=share(retained),
+        all_slots=share(np.ones_like(retained)),
         passes=passes,
         seed=seed,
     )
@@ -168,9 +276,11 @@ class Perturbation:
 
     @classmethod
     @torch.no_grad()
-    def create(cls, policy, *, silence=None, cut=None, swap=None):
+    def create(cls, policy, *, silence=None, cut=None, swap=None, loop=None):
         if sum(x is not None for x in (silence, cut, swap)) > 1:
             raise ValueError("only one intervention per comparison")
+        if loop is not None and cut is None:
+            raise ValueError("feedback metadata requires a cut")
         graph = policy.graph
         core = policy.core
         layout = core.csr
@@ -190,6 +300,11 @@ class Perturbation:
                 cut = _ids(cut, graph.n_edges)
                 tag = dict(kind="cut")
             slots = np.isin(layout.order, cut)
+            if loop is not None:
+                tag["loop"] = loop
+                tag["removed_magnitude"] = float(
+                    weights[torch.as_tensor(slots, device=weights.device)].abs().sum()
+                )
             weights[torch.as_tensor(slots, device=weights.device)] = 0
             tag.update(
                 slots=cut.tolist(),
@@ -198,7 +313,8 @@ class Perturbation:
                 slots_sha256=digest(cut),
             )
         if swap is not None:
-            source, stats = swapped_sources(graph, swap)
+            original = weights.detach().abs().cpu().numpy()[np.argsort(core.csr.order)]
+            source, stats = swapped_sources(graph, swap, absolute=original)
             if not stats["changed_edges"]:
                 raise ValueError("no connections changed")
             layout = CSRLayout(source, graph.post, graph.n_nodes).to(weights.device)

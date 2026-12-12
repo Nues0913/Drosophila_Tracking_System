@@ -75,6 +75,7 @@ def test_paired_outcomes_preserve_denominators_and_drop_bad_shams():
     records[2]["success"] = False
     audit = evaluate_pairs(records, data, xy, keys, episodes)
     assert audit["effects"]["reset_core"]["paired_loss"] == 1
+    assert audit["effects"]["reset_core"]["intervention_fraction"] == pytest.approx(2 / 600)
     assert records[2]["onset_separation_m"] == 0
     for case in ("mismatch", "sham", "prefix", "order"):
         args = paired_fixture()

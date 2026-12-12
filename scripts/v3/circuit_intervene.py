@@ -198,14 +198,24 @@ def evaluate_pairs(records, data, xy, keys, episodes):
         action = (data["command"][rows, ONSET] - data["command"][:n, ONSET]).abs()
         dn = (data["x"][rows, ONSET] - data["x"][:n, ONSET]).abs()
         for j, record in enumerate(records[rows]):
+            # Success before first contact only. Fill the remainder with zero
+            # even when a visible episode ends before the intervention.
+            idx = i * n + j
+            hits = data["tracked"][idx, ONSET:RELEASE].flatten().bool()
+            alive = data["live"][idx, ONSET:RELEASE]
+            if hits.shape != alive.shape:
+                raise ValueError("one tracking bit per action is required")
             record.update(
                 intervention=arm,
+                intervention_tracked=int((hits & alive).sum()),
+                intervention_fraction=int((hits & alive).sum()) / (RELEASE - ONSET),
                 live_at_onset=bool(live[i, j]),
                 onset_separation_m=float(delta[i, j]) if live[i, j] else None,
                 onset_dn_l1=float(dn[j].sum()) if live[i, j] else None,
             )
         effects[arm] = dict(
             summary=summary(records[rows]),
+            intervention_fraction=sum(r["intervention_fraction"] for r in records[rows]) / n,
             dn_onset_mean_absolute=float(dn[live[i]].mean()),
             command_onset_mean_absolute=action[live[i]].mean(0).tolist(),
             paired_gain=sum(

@@ -9,6 +9,7 @@ from flytrack_v3.deterministic import MatchedInference, multiply
 from flytrack_v3.lesions import (
     Perturbation,
     cells,
+    feedback_sets,
     matched_cells,
     matched_edges,
     pathway,
@@ -148,3 +149,47 @@ def test_pace_teacher_keeps_visible_actions_and_all_steering():
     torch.testing.assert_close(y[0, :, 0], torch.tensor([0.24, 0.108, 0.32, 0.18]))
     assert weight.tolist() == [[1.0, 3.0, 1.0, 0.0]]
     assert original[0, 1, 0].item() == pytest.approx(0.24)
+
+
+def test_same_type_reciprocal_cut_keeps_a_real_return_and_one_way_controls():
+    g = anatomy()
+    g.type_index.fill(0)
+    g.pre = np.array([0, 1, 2, 3, 4, 5, 6, 7])
+    g.post = np.array([1, 0, 1, 0, 8, 9, 8, 9])
+    out = feedback_sets(g, "A", [3901, 3902, 3903])
+    assert len(out) == 4
+    base = out["feedback/A"]
+    assert len(base["cut"]) == 1
+    edge = base["cut"][0]
+    reverse = base["loop"]["returns"][0]
+    assert edge != reverse
+    assert g.pre[edge] == g.post[reverse] and g.post[edge] == g.pre[reverse]
+    for seed in (3901, 3902, 3903):
+        control = out[f"matched_feedback/A/{seed}"]["cut"][0]
+        assert control not in (edge, reverse)
+        assert g.post[edge] == g.post[control] and g.sign[g.pre[edge]] == g.sign[g.pre[control]]
+    g.synapse_count[2:4] = 19
+    with pytest.raises(ValueError, match="anatomical match"):
+        feedback_sets(g, "A", [3901])
+
+
+def test_strong_singleton_edges_are_accounted_for_in_count_and_weight_space():
+    g = anatomy()
+    g.synapse_count[0] = 1000
+    strengths = np.array([10.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0])
+    src, stat = swapped_sources(g, 3901, absolute=strengths)
+    assert stat["singleton"]["edges"] == 1
+    assert stat["singleton"]["synapses"] == 1000
+    assert stat["singleton"]["absolute_weight_fraction"] == pytest.approx(10 / 17)
+    assert stat["unchanged_slots"]["synapse_fraction"] == pytest.approx(
+        g.synapse_count[g.pre == src].sum() / g.synapse_count.sum()
+    )
+    assert stat["retained_connections"]["edges"] >= stat["unchanged_slots"]["edges"]
+    assert (
+        swapped_sources(g, 1, 0, absolute=strengths)[1]["unchanged_slots"][
+            "absolute_weight_fraction"
+        ]
+        == 1
+    )
+    with pytest.raises(ValueError, match="magnitudes"):
+        swapped_sources(g, 1, absolute=-strengths)

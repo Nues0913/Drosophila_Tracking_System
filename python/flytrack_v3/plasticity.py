@@ -12,6 +12,7 @@ import torch
 from torch import nn
 
 from .circuit import PLASTIC, changes, check_anatomy, frozen_fingerprint
+from .stability import SynapticBudget, stability
 
 
 @dataclass(frozen=True)
@@ -27,6 +28,7 @@ class Fit:
     gap: float = 0.95
     risk: float = 1.0
     teacher: str = "radial"
+    row_cap: float = 0.0
 
     def __post_init__(self):
         if (
@@ -40,6 +42,7 @@ class Fit:
             or not 0 <= self.chemical_factor <= 20
             or not 0 <= self.tau_factor <= 10
             or self.teacher not in {"radial", "paper", "pace"}
+            or (self.row_cap != 0.0 and not 0.97 <= self.row_cap <= 0.999)
         ):
             raise ValueError("invalid plasticity settings")
 
@@ -90,6 +93,7 @@ class Plasticity:
                     dict(params=[self.params[k].requires_grad_()], lr=cfg.lr * factors[k])
                 )
         self.optimizer = torch.optim.Adam(groups)
+        self.budget = SynapticBudget(p.core, cfg.row_cap) if cfg.row_cap else None
         self.step = 0
 
     def update(self, data, labels, weights):
@@ -117,6 +121,8 @@ class Plasticity:
                 x.clamp_(self.origin[k] - cfg.max_delta, self.origin[k] + cfg.max_delta)
             if cfg.chemical_factor:
                 core.project_plastic_()
+            if self.budget:
+                self.budget.project(core)
         self.step += 1
         return torch.stack((loss.detach(), teacher.detach(), retention.detach(), norm, *norms))
 
@@ -133,6 +139,11 @@ class Plasticity:
                 raise ValueError("gradient outside the circuit")
         tau = core.time_constants()
         g = core.gains()
+        if self.budget:
+            self.budget.verify(core)
+        certificate = stability(core)
+        if not certificate["certified"]:
+            raise ValueError("recurrent stability not certified")
         if (
             not torch.isfinite(g).all()
             or (g <= 0).any()
@@ -157,6 +168,7 @@ class Plasticity:
             nodes=self.p.graph.n_nodes,
             edges=self.p.graph.n_edges,
             signed_graph_unchanged=True,
+            recurrent=certificate,
             tau_s=[float(tau.min()), float(tau.max())],
             gain=[float(g.min()), float(g.max())],
             effective_coordinates=sum(p.numel() for p in self.params.values() if p.requires_grad)

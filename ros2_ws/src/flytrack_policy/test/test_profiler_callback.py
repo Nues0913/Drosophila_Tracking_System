@@ -103,3 +103,43 @@ def test_control_callback_does_not_claim_trace_for_failed_tick(
         assert events[1]["thread_cpu_ns"] > 0 and not events[1]["inference"]
     else:
         assert events == []
+
+
+def test_optional_timer_phase_never_publishes_or_changes_control_period():
+    from flytrack_policy.node import control_timer
+
+    timers = []
+    events = []
+    now = SimpleNamespace(nanoseconds=0)
+
+    def timer(dt, callback, autostart=True):
+        t = SimpleNamespace(
+            period=dt,
+            active=autostart,
+            cb=callback,
+            cancel=lambda: events.append(("stop", dt)),
+            reset=lambda: events.append(("start", dt)),
+        )
+        timers.append(t)
+        return t
+
+    node = SimpleNamespace(
+        create_timer=timer,
+        control_callback=lambda: events.append("cmd"),
+        get_clock=lambda: SimpleNamespace(now=lambda: now),
+    )
+    default = control_timer(node, 0.05, None)
+    assert default.active and default.period == 0.05 and len(timers) == 1
+    with pytest.raises(ValueError):
+        control_timer(node, 0.05, "55")
+    with pytest.raises(ValueError):
+        control_timer(node, 0.1, "10")
+    controlled = control_timer(node, 0.05, "10")
+    assert not controlled.active and controlled.cb is node.control_callback
+    boot = timers[-1]
+    for now.nanoseconds in (0, 20_000_000, 30_000_000, 50_000_000):
+        boot.cb()
+    assert events == []
+    now.nanoseconds = 60_000_000
+    boot.cb()
+    assert events == [("stop", 0.01), ("start", 0.05)]

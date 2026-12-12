@@ -38,6 +38,29 @@ WORLDS = ("v1compat", "wind")
 AUDIT_COMMANDS = os.environ.get("FLYTRACK_V3_COMMAND_LOG") == "1"
 
 
+def control_timer(node, dt, phase_ms):
+    """Optionally choose the initial timer phase, retaining the 50 ms period.
+
+    The boot timer is cancelled permanently before the first command. No
+    subscription callback, sensor age or episode state can retime this loop.
+    """
+    if phase_ms is None:
+        return node.create_timer(dt, node.control_callback)
+    phase = int(phase_ms)
+    if dt != 0.05 or phase not in (0, 10, 20, 30, 40):
+        raise ValueError("expected a 10 ms control phase in the 50 ms cycle")
+    controller = node.create_timer(dt, node.control_callback, autostart=False)
+
+    def start():
+        stamp_ns = node.get_clock().now().nanoseconds
+        if stamp_ns > 0 and (stamp_ns // 1_000_000) % 50 == phase:
+            boot.cancel()
+            controller.reset()
+
+    boot = node.create_timer(0.01, start)
+    return controller
+
+
 def audit_event(event, stamp_ns, **details):
     """Local evidence only, after command publication. No new ROS subscriptions."""
     print(
@@ -188,7 +211,7 @@ class ConnectomePolicyNode(Node):
         self.reset_service = self.create_service(
             Trigger, "/connectome_policy_node/reset", self.reset_callback
         )
-        self.timer = self.create_timer(contract.control_dt, self.control_callback)
+        self.timer = control_timer(self, contract.control_dt, os.getenv("FLYTRACK_V3_PHASE_MS"))
         self.profiler = PolicyProfiler(
             profiler_enabled,
             profiler_output_path,

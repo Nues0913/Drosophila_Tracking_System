@@ -35,6 +35,24 @@ from scripts.v3.circuit_io import write_new
 from scripts.v3.circuit_stability import quiet
 
 
+def completed(record):
+    """Partial PPO snapshots are restart points only, including critic warmup."""
+    identity = record["identity"]
+    if not record["audit"].get("neutral", {}).get("eligible"):
+        raise ValueError("missing signed 64-second resting-state evidence")
+    if "algorithm" in identity and (
+        identity["algorithm"] != "circuit-recurrent-ppo"
+        or record["step"] != identity["config"]["updates"]
+        or record.get("actor_steps", 0) < 1
+        or record["dynamics"] == identity["original"]
+        or not record.get("privilege_check", {}).get("privileged_removed")
+        or record["privilege_check"]["action_error"] != 0
+        or record["stage1_replay"]["restoration_error"] != 0
+        or record["replay"]["restoration_error"] != 0
+    ):
+        raise ValueError("incomplete or unverified PPO actor")
+
+
 @torch.no_grad()
 def compare_export(circuit, runtime):
     current = circuit.initial_state(1, "cpu")
@@ -104,8 +122,7 @@ def export(args):
     with NarrowInference(args.narrow) if args.narrow else nullcontext():
         c = load_circuit(args.models, REGISTRY, args.parent, args.seed)
         info = restore_vectors(c, args.vectors)
-        if not info["audit"].get("neutral", {}).get("eligible"):
-            raise ValueError("missing signed 64-second resting-state evidence")
+        completed(info)
         reference = audit(c)
         rest = quiet(c)
         if not rest["eligible"]:

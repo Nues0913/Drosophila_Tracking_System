@@ -142,13 +142,7 @@ class Plasticity:
             list(self.params.values()), max_norm=1.0, error_if_nonfinite=True
         )
         self.optimizer.step()
-        with torch.no_grad():
-            for k, x in self.params.items():
-                x.clamp_(self.origin[k] - self.radii[k], self.origin[k] + self.radii[k])
-            if cfg.chemical_factor:
-                core.project_plastic_()
-            if self.budget:
-                self.budget.project(core)
+        self.project()
         self.step += 1
         return torch.stack(
             (
@@ -161,6 +155,16 @@ class Plasticity:
                 mask.sum().float(),
             )
         )
+
+    @torch.no_grad()
+    def project(self):
+        """Same physiological restrictions after each DAgger or PPO optimizer step."""
+        for k, x in self.params.items():
+            x.clamp_(self.origin[k] - self.radii[k], self.origin[k] + self.radii[k])
+        if self.cfg.chemical_factor:
+            self.p.core.project_plastic_()
+        if self.budget:
+            self.budget.project(self.p.core)
 
     @torch.no_grad()
     def audit(self):

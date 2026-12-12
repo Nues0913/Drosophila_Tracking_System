@@ -1,0 +1,507 @@
+"""Recurrent PPO on registered MaleCNS trajectories. Development only.
+
+Use the original reward, GAE, four worlds, per-episode recurrent resets,
+teacher auxiliaries and asymmetric critic. Only the three circuit vectors
+may leave the trainer. Critic, optimizer and simulator live in checkpoint.pt.
+"""
+
+from __future__ import annotations
+
+import argparse
+import math
+import time
+from dataclasses import asdict
+from pathlib import Path
+
+import torch
+from flytrack_core.contracts import file_sha256
+from flytrack_v2.train.config import CONFIG_DIR, read_yaml
+from flytrack_v2.train.ppo import (
+    CRITIC_FEATURES,
+    Critic,
+    PPOCollector,
+    PPOSettings,
+    _actor_replay,
+    ppo_update,
+    schedule,
+    steps_teacher,
+)
+from flytrack_v3.circuit import (
+    PLASTIC,
+    PRIMARY,
+    STRUCTURAL,
+    changes,
+    fingerprint,
+    frozen_fingerprint,
+    load_circuit,
+)
+from flytrack_v3.ordered import OrderedInference
+from flytrack_v3.plasticity import Fit, Plasticity
+from flytrack_v3.stability import quiet
+
+from scripts.v3.circuit_audit import REGISTRY
+from scripts.v3.circuit_data import target, training_set
+from scripts.v3.circuit_fit import restore_vectors, rollback
+from scripts.v3.circuit_io import save_state, write_new
+from scripts.v3.circuit_world import DEV
+
+ALGORITHM = "circuit-recurrent-ppo"
+CONFIG = CONFIG_DIR / "ppo.yaml"
+RECIPE = CONFIG_DIR / "a3_v15.yaml"
+
+
+def parameters(envs, updates, epochs=4, minibatches=8, actor_lr=3e-4):
+    """Keep the manuscript's 20 critic-only updates and 20-step actor ramp."""
+    cfg = read_yaml(CONFIG)
+    for path, value in read_yaml(RECIPE)["stage2"].items():
+        group, field = path.split(".")
+        if field not in cfg[group]:
+            raise ValueError("unexpected stage 2 setting")
+        cfg[group][field] = value
+    if (
+        envs < 20
+        or envs % 20
+        or updates < 41
+        or not 1 <= epochs <= 4
+        or not 1 <= minibatches <= 8
+        or 4 * envs % minibatches
+        or not 0 < actor_lr <= 3e-4
+    ):
+        raise ValueError("invalid development budget")
+    rows = envs * 4
+    if (
+        cfg["rollout_steps"] != 32
+        or cfg["activity_coef"] != 1e-4
+        or cfg["critic_hidden"] != [256, 256]
+        or cfg["occlusion_speed"]["trains_readout"]
+        or cfg["warmup"] != {"critic_only_updates": 20, "actor_ramp_updates": 20}
+    ):
+        raise ValueError("unexpected baseline PPO settings")
+    cfg.update(
+        envs_per_instance=envs,
+        rows=rows,
+        updates=updates,
+        epochs=epochs,
+        actor_lr=actor_lr,
+        minibatches=minibatches,
+        micro_batch=rows // minibatches,
+        total_env_steps=rows * updates * cfg["rollout_steps"],
+    )
+    return cfg
+
+
+def separate(p, teacher, critic, optimizer):
+    """Reject aliasing and externally trainable actor parameters."""
+    ids = {id(x) for x in p.parameters()}
+    expected = {id(x) for name, x in p.named_parameters() if name in PLASTIC}
+    learned = {id(x) for x in p.parameters() if x.requires_grad}
+    received = {id(x) for g in optimizer.param_groups for x in g["params"]}
+    if (
+        len(expected) != 3
+        or expected != learned
+        or learned != received
+        or any(x.requires_grad for x in teacher.parameters())
+        or ids & {id(x) for x in critic.parameters()}
+        or ids & {id(x) for x in teacher.parameters()}
+    ):
+        raise ValueError("actor, critic and teacher must be independent")
+
+
+def restrict(learner):
+    """The three V3 parameter groups and bounds apply at every PPO minibatch."""
+    p = learner.p
+    p.core.gain_theta.register_hook(lambda grad: grad.index_fill(0, p.core.plastic_index, 0.0))
+    learner.optimizer.register_step_post_hook(lambda *_: learner.project())
+    for g in learner.optimizer.param_groups:
+        g["relative_rate"] = g["lr"] / learner.cfg.lr
+
+
+@torch.no_grad()
+def check_replay(p, rollout):
+    """Replay identical observations while replacing all privileged information.
+
+    Use fixed-order sparse reductions for the strict paired comparison.
+    """
+    from dataclasses import replace
+
+    if (
+        rollout.features.shape[-1] != CRITIC_FEATURES
+        or rollout.code.shape[-1] != 298
+        or rollout.code.requires_grad
+        or rollout.features.requires_grad
+    ):
+        raise ValueError("unexpected PPO observation layout")
+    example = replace(
+        rollout,
+        features=None,
+        final_features=None,
+        last_features=None,
+        reward=None,
+        speed_label=None,
+        turn_label=None,
+        speed_group=None,
+        teacher_mean=None,
+        teacher_log_std=None,
+    )
+    subset = torch.arange(min(8, rollout.code.shape[1]), device=rollout.code.device)
+    with OrderedInference(8) as mode:
+        base = _actor_replay(p, rollout, subset, speed_readout=False)
+        stripped = _actor_replay(p, example, subset, speed_readout=False)
+    for item, other in zip(base, stripped, strict=True):
+        torch.testing.assert_close(item, other, atol=0, rtol=0)
+    if mode.calls != 2 * p.core.substeps * len(rollout.code):
+        raise ValueError("missing recurrent actor replay")
+    return dict(
+        steps=len(rollout.code), rows=len(subset), action_error=0.0, privileged_removed=True
+    )
+
+
+def step_count(optimizer):
+    values = {int(item["step"]) for item in optimizer.state.values()}
+    if not values:
+        return 0
+    if len(values) != 1:
+        raise ValueError("optimizer step counters disagree")
+    return values.pop()
+
+
+def check_history(history, cfg, step):
+    if len(history) != step or not 1 <= step <= cfg["updates"]:
+        raise ValueError("inconsistent PPO history length")
+    actor = critic = 0
+    for u, row in enumerate(history):
+        plan = schedule(u, cfg)
+        epochs = int(row["epochs_run"])
+        if (
+            row["update"] != u + 1
+            or row["env_steps"] != (u + 1) * cfg["rows"] * cfg["rollout_steps"]
+            or row["actor_lr"] != plan.actor_lr
+            or row["critic_lr"] != plan.critic_lr
+            or row["kick_lambda"] != plan.kick_lambda
+            or epochs != row["epochs_run"]
+            or not 1 <= epochs <= cfg["epochs"]
+            or not all(math.isfinite(x) for x in row.values())
+        ):
+            raise ValueError("inconsistent PPO update")
+        critic += epochs * cfg["minibatches"]
+        actor += epochs * cfg["minibatches"] * int(plan.actor_on)
+    return actor, critic
+
+
+def verify_checkpoint(saved, record, identity):
+    step = saved["step"]
+    if (
+        saved["identity"] != identity
+        or record["identity"] != identity
+        or identity["algorithm"] != ALGORITHM
+        or record["step"] != step
+        or fingerprint(saved["weights"]) != record["dynamics"]
+        or not record["audit"]["neutral"]["eligible"]
+    ):
+        raise ValueError("mismatched PPO provenance")
+    cfg = identity["config"]
+    actor, critic = check_history(saved["history"], cfg, step)
+    for key, n in (("optimizer", actor), ("critic_optimizer", critic)):
+        states = saved[key]["state"]
+        groups = saved[key]["param_groups"]
+        ids = {i for group in groups for i in group["params"]}
+        if (
+            set(states) != (ids if n else set())
+            or any(int(v["step"]) != n for v in states.values())
+            or not ids
+        ):
+            raise ValueError("PPO optimizer counters disagree")
+    collection = saved["collector"]
+    if (
+        len(collection["worlds"]) != 4
+        or collection["central"].shape[0] != cfg["rows"]
+        or collection["teacher_central"].shape != collection["central"].shape
+        or collection["first_episode_resets"]["ticks"] != step * cfg["rollout_steps"]
+        or collection["seen_occlusion"].shape != (cfg["rows"],)
+        or record["actor_steps"] != actor
+        or record["critic_steps"] != critic
+        or record["env_steps"] != saved["history"][-1]["env_steps"]
+        or record["last_update"] != saved["history"][-1]
+        or (actor == 0) != (record["dynamics"] == identity["original"])
+    ):
+        raise ValueError("inconsistent PPO rollout or counters")
+    return actor, critic
+
+
+def learn(learner, critic, critic_optimizer, collector, gen, cfg, u):
+    plan = schedule(u, cfg)
+    for group in learner.optimizer.param_groups:
+        group["lr"] = plan.actor_lr * group["relative_rate"]
+    for group in critic_optimizer.param_groups:
+        group["lr"] = plan.critic_lr
+    rollout, collected = collector.collect_ppo(cfg["rollout_steps"], kickstart=steps_teacher(plan))
+    speed = cfg["occlusion_speed"]
+    turn = cfg["occlusion_turn"]
+    metrics = ppo_update(
+        learner.p,
+        critic,
+        learner.optimizer,
+        critic_optimizer,
+        rollout,
+        PPOSettings.from_config(cfg),
+        actor_on=plan.actor_on,
+        kick_lambda=plan.kick_lambda,
+        micro_batch=cfg["micro_batch"],
+        generator=gen,
+        speed_coef=speed["coef"],
+        speed_scale_m_s=speed["scale_m_s"],
+        turn_coef=turn["coef"],
+        turn_scale_rad_s=turn["scale_rad_s"],
+        speed_trains_readout=False,
+        speed_groups=tuple(speed["groups"]),
+        turn_groups=tuple(turn["groups"]),
+    )
+    row = dict(
+        update=u + 1,
+        env_steps=(u + 1) * cfg["rows"] * cfg["rollout_steps"],
+        actor_lr=plan.actor_lr,
+        kick_lambda=plan.kick_lambda,
+        critic_lr=plan.critic_lr,
+        **{k: float(v) for k, v in {**collected, **metrics}.items()},
+    )
+    if not all(math.isfinite(x) for x in row.values()):
+        raise ValueError("nonfinite PPO update")
+    learner.step = u + 1
+    return row, rollout
+
+
+def check_kl(history, cfg):
+    cap = cfg["target_kl"] * cfg["kl_stop"]["factor"]
+    n = cfg["kl_stop"]["patience"]
+    if len(history) >= n and all(v.get("approx_kl", 0) > cap for v in history[-n:]):
+        raise ValueError("consecutive high PPO KL")
+
+
+def run(args):
+    torch.set_num_threads(1)
+    if not 0 <= args.offset < 100_000 or args.every < 1:
+        raise ValueError("invalid development offset or checkpoint cadence")
+    cfg = parameters(args.envs, args.updates, args.epochs, args.minibatches, args.lr)
+    budget = args.until if args.until is not None else args.updates
+    if not 1 <= budget <= args.updates:
+        raise ValueError("invalid stop point")
+    device = torch.device(args.device)
+    seed = 1_240_000_000 + args.seed * 100_000 + args.offset
+    torch.manual_seed(seed)
+
+    def build():
+        return load_circuit(
+            args.models,
+            REGISTRY,
+            args.parent,
+            args.seed,
+            device,
+            structural_control=args.parent in STRUCTURAL,
+        )
+
+    circuit = build()
+    origin = changes(circuit.policy)
+    config = Fit(
+        seed=seed,
+        lr=args.lr,
+        chemical_factor=args.chemical_factor,
+        tau_factor=args.tau_factor,
+        max_delta=args.max_delta,
+        pair_weight=0,
+    )
+    learner = Plasticity(circuit, config)
+    p = learner.p
+    source = restore_vectors(circuit, args.start)
+    stage1 = source["identity"]
+    if (
+        not source["audit"].get("neutral", {}).get("eligible")
+        or stage1.get("algorithm")
+        or stage1["fit"]["teacher"] != "paper"
+        or stage1["chunk"] - stage1["fit"]["burn"] < 64
+        or stage1["fit"]["burn"] < 16
+        or stage1["fit"]["row_cap"]
+        or stage1["fit"]["activity"] != cfg["activity_coef"]
+    ):
+        raise ValueError("require a signed, long-sequence Stage 1 actor")
+    teacher = build()
+    restore_vectors(teacher, args.start)
+    teacher = teacher.policy.requires_grad_(False)
+    stage1_weights = changes(teacher)
+    restrict(learner)
+    critic = Critic(CRITIC_FEATURES, cfg["critic_hidden"]).to(device)
+    critic_optimizer = torch.optim.Adam(critic.parameters(), lr=cfg["critic_lr"])
+    separate(p, teacher, critic, learner.optimizer)
+    generator = torch.Generator().manual_seed(seed ^ 0x0BB0)
+    data, probes = training_set(circuit, args.probes, device)
+    if set(m["world"] for m in probes) != {"v1compat", "wind"} or any(
+        m["sha256"] not in stage1["data"] or m["chunk"] < config.burn + 64 for m in probes
+    ):
+        raise ValueError("require two-world probes from Stage 1")
+    data = {k: v[data["live"][:, config.burn]] for k, v in data.items()}
+    labels, weights = target(data, teacher="paper")
+    identity = dict(
+        study="circuit-development",
+        algorithm=ALGORITHM,
+        revision=args.revision,
+        variant=p.variant,
+        seed=args.seed,
+        protocol=file_sha256(DEV),
+        parent=circuit.parent_digest,
+        warm_start=source["vectors"],
+        original=source["dynamics"],
+        frozen=frozen_fingerprint(p),
+        stage1=file_sha256(args.start / "model_card.json"),
+        data=[m["sha256"] for m in probes],
+        collection_seed=seed,
+        config=cfg,
+        recipe_sha256=[file_sha256(CONFIG), file_sha256(RECIPE)],
+        circuit_limits=asdict(config),
+        device=str(device),
+        torch=str(torch.__version__),
+        critic_features=CRITIC_FEATURES,
+    )
+    collector = PPOCollector(p, teacher, cfg, seed, device)
+    history = []
+    elapsed = 0.0
+    if args.resume:
+        record = restore_vectors(circuit, args.resume)
+        path = args.resume / "checkpoint.pt"
+        if file_sha256(path) != record["checkpoint"]:
+            raise ValueError("wrong PPO checkpoint digest")
+        saved = torch.load(path, map_location="cpu", weights_only=True)
+        verify_checkpoint(saved, record, identity)
+        critic.load_state_dict(saved["critic"])
+        critic_optimizer.load_state_dict(saved["critic_optimizer"])
+        learner.optimizer.load_state_dict(saved["optimizer"])
+        learner.step = saved["step"]
+        history = saved["history"]
+        elapsed = record["fit_seconds"]
+        generator.set_state(saved["update_rng"])
+        collector.restore(saved["collector"])
+        p.restore_rest_state(saved["rest"])
+        teacher.restore_rest_state(saved["teacher_rest"])
+        collector.teacher_initial = saved["teacher_rest"].to(device).expand(cfg["rows"], -1).clone()
+        if learner.step >= budget:
+            raise ValueError("no additional PPO updates")
+        if learner.audit() != {k: v for k, v in record["audit"].items() if k != "neutral"}:
+            raise ValueError("changed actor audit")
+        del saved
+    if device.type == "cuda":
+        torch.cuda.reset_peak_memory_stats()
+    while learner.step < budget:
+        start = time.monotonic()
+        until = min(budget, (learner.step // args.every + 1) * args.every)
+        for u in range(learner.step, until):
+            row, rollout = learn(learner, critic, critic_optimizer, collector, generator, cfg, u)
+            history.append(row)
+            check_kl(history, cfg)
+            if (u + 1) % 5 == 0 or u + 1 == until:
+                print(
+                    "PPO",
+                    u + 1,
+                    round(row["reward_per_step"], 5),
+                    round(row.get("approx_kl", 0), 7),
+                    round(row["value_loss"], 6),
+                    round(row.get("actor_grad_norm", 0), 5),
+                    flush=True,
+                )
+        elapsed += time.monotonic() - start
+        separation = check_replay(p, rollout)
+        del rollout
+        actor, critic_steps = check_history(history, cfg, until)
+        if (
+            actor != step_count(learner.optimizer)
+            or critic_steps != step_count(critic_optimizer)
+            or fingerprint(changes(teacher)) != identity["original"]
+            or frozen_fingerprint(teacher) != identity["frozen"]
+        ):
+            raise ValueError("optimizer or teacher mismatch")
+        separate(p, teacher, critic, learner.optimizer)
+        summary = learner.audit()
+        summary["neutral"] = quiet(circuit)
+        if not summary["neutral"]["eligible"]:
+            write_new(args.out / f"unstable-{until}.json", dict(identity=identity, audit=summary))
+            raise ValueError("signed quiet-state audit failed")
+        rest = p.initial_central_state(1, device).cpu()
+        test = rollback(circuit, origin, data, config, labels, weights)
+        within = rollback(circuit, stage1_weights, data, config, labels, weights)
+        p.restore_rest_state(rest)
+        update = changes(p)
+        checkpoint = dict(
+            identity=identity,
+            step=until,
+            weights=update,
+            optimizer=learner.optimizer.state_dict(),
+            critic=critic.state_dict(),
+            critic_optimizer=critic_optimizer.state_dict(),
+            collector=collector.checkpoint(),
+            rest=rest,
+            teacher_rest=teacher.initial_central_state(1, device).cpu(),
+            update_rng=generator.get_state(),
+            history=history,
+        )
+        folder = args.out / str(until)
+        folder.mkdir(parents=True, exist_ok=False)
+        peak = torch.cuda.max_memory_allocated() / 2**20 if device.type == "cuda" else None
+        card = dict(
+            identity=identity,
+            step=until,
+            audit=summary,
+            actor_steps=actor,
+            critic_steps=critic_steps,
+            env_steps=row["env_steps"],
+            dynamics=fingerprint(update),
+            replay=test,
+            stage1_replay=within,
+            privilege_check=separation,
+            last_update=row,
+            fit_seconds=elapsed,
+            peak_allocated_mib=peak,
+        )
+        verify_checkpoint(checkpoint, card, identity)
+        vector_sha = save_state(folder / "vectors.pt", update)
+        digest = save_state(folder / "checkpoint.pt", checkpoint)
+        card.update(vectors=vector_sha, checkpoint=digest)
+        sha = write_new(folder / "model_card.json", card)
+        print(
+            "CHECKPOINT",
+            until,
+            digest,
+            sha,
+            vector_sha,
+            round(elapsed, 2),
+            actor,
+            critic_steps,
+            flush=True,
+        )
+    return card
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("models", "out", "start"):
+        parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--probes", type=Path, nargs="+", required=True)
+    parser.add_argument("--resume", type=Path)
+    parser.add_argument("--revision", required=True)
+    parser.add_argument("--parent", choices=PRIMARY + STRUCTURAL, default="VO2")
+    parser.add_argument("--device", choices=("cpu", "cuda"), default="cuda")
+    for name, val in (
+        ("seed", 1),
+        ("offset", 0),
+        ("envs", 40),
+        ("updates", 48),
+        ("epochs", 4),
+        ("minibatches", 8),
+        ("every", 20),
+        ("until", None),
+    ):
+        parser.add_argument("--" + name, type=int, default=val)
+    for name, val in (
+        ("lr", 3e-4),
+        ("chemical-factor", 1.0),
+        ("tau-factor", 1.0),
+        ("max-delta", 0.25),
+    ):
+        parser.add_argument("--" + name, type=float, default=val)
+    run(parser.parse_args())

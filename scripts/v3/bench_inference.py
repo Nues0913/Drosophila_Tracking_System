@@ -13,9 +13,9 @@ from flytrack_v3.train import load_head, sha256
 
 
 @torch.no_grad()
-def bench(policy, head, batch, *, steps=32):
-    regular = TransferActor(policy, head)
-    replay = ReplayActor(TransferActor(policy, head))
+def bench(policy, head, batch, *, steps=32, actor_type=TransferActor):
+    regular = actor_type(policy, head)
+    replay = ReplayActor(actor_type(policy, head))
     device = torch.device("cuda")
     torch.cuda.reset_peak_memory_stats()
     for actor in (regular, replay):
@@ -40,7 +40,9 @@ def bench(policy, head, batch, *, steps=32):
             a = regular.act(obs, reset)
             b = replay.act(obs, reset)
             errors.append((a - b).abs().amax())
-            torch.testing.assert_close(a, b, atol=1e-4, rtol=1e-4)
+            torch.testing.assert_close(
+                a, b, atol=1e-4, rtol=1e-4, msg=lambda m, i=i: f"step {i}: {m}"
+            )
             torch.testing.assert_close(regular.features, replay.features, atol=1e-4, rtol=1e-4)
         speeds = []
         for actor in (regular, replay):
@@ -66,10 +68,18 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--artifact", type=Path, required=True)
     parser.add_argument("--head", type=Path)
+    parser.add_argument("--joint", action="store_true")
     parser.add_argument("--batch", type=int, nargs="+", default=[64, 160, 400, 600])
     args = parser.parse_args()
     torch.set_num_threads(1)
     policy = load_policy(args.artifact, device="cuda").eval()
-    head = load_head(args.head, sha256(args.artifact / "SHA256SUMS")).cuda() if args.head else None
+    if args.joint:
+        from flytrack_v3.distill import load_joint
+        from flytrack_v3.joint import JointActor
+
+        actor_type, loader = JointActor, load_joint
+    else:
+        actor_type, loader = TransferActor, load_head
+    head = loader(args.head, sha256(args.artifact / "SHA256SUMS")).cuda() if args.head else None
     for batch in args.batch:
-        print(json.dumps(bench(policy, head, batch)), flush=True)
+        print(json.dumps(bench(policy, head, batch, actor_type=actor_type)), flush=True)

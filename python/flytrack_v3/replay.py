@@ -33,7 +33,10 @@ class ReplayActor:
     def _capture(self, obs):
         actor = self.actor
         self.inputs = {k: v.clone() for k, v in obs.items()}
-        sensory, central, history = actor.sensory, actor.central, actor.history
+        # Tensor addresses embedded in a graph remain valid only while the
+        # original buffers still have owners. actor.act rebinds every state.
+        self.buffers = (actor.sensory, actor.central, actor.history)
+        sensory, central, history = self.buffers
 
         def update():
             actor.sensory, actor.central, actor.history = sensory, central, history

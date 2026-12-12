@@ -193,7 +193,19 @@ def test_world_launch_passes_motion_to_both_world_nodes(monkeypatch, tmp_path):
     single = SimpleNamespace(perform_substitution=lambda _: "1")
     (unfiltered,) = launch_file.sensor_bridge(single, share)
     assert unfiltered.kwargs["parameters"][0]["config_file"] == str(share / "config/bridge.yaml")
+    monkeypatch.setenv("FLYTRACK_V3_SENSOR_CPU", "1")
+    pinned = launch_file.generate_launch_description().args[0]
+    assert {
+        a.kwargs["executable"]: a.kwargs["prefix"]
+        for a in pinned
+        if isinstance(a, Node) and "prefix" in a.kwargs
+    } == {"sensor_corruptor": ["taskset -c 1"], "odor_field": ["taskset -c 1"]}
+    monkeypatch.setenv("FLYTRACK_V3_SENSOR_CPU", "-1")
+    with pytest.raises(ValueError):
+        launch_file.generate_launch_description()
+    monkeypatch.delenv("FLYTRACK_V3_SENSOR_CPU")
     actions = launch_file.generate_launch_description().args[0]
+    assert not any("prefix" in a.kwargs for a in actions if isinstance(a, Node))
     argument = next(a for a in actions if a.args and a.args[0] == "target_motion")
     assert argument.kwargs["default_value"] == "curved"
     assert argument.kwargs["choices"] == ["curved", "wander"]

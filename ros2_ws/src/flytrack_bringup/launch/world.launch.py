@@ -164,6 +164,14 @@ def sensor_bridge(context, share):
 def generate_launch_description():
     share = Path(get_package_share_directory("flytrack_bringup"))
     gz_share = Path(get_package_share_directory("ros_gz_sim"))
+    # On small machines the rendering process can contend with the Python
+    # sensor processes. Leave all affinity masks unchanged by default.
+    sensors = {}
+    if "FLYTRACK_V3_SENSOR_CPU" in os.environ:
+        cpu = int(os.environ["FLYTRACK_V3_SENSOR_CPU"])
+        if cpu < 0:
+            raise ValueError("Expected a nonnegative sensor CPU")
+        sensors = {"prefix": [f"taskset -c {cpu}"]}
     contract = LaunchConfiguration("sensor_contract")
     scenario = LaunchConfiguration("scenario")
     seed = ParameterValue(LaunchConfiguration("seed"), value_type=int)
@@ -248,12 +256,14 @@ def generate_launch_description():
                 executable="odor_field",
                 parameters=[common, {"world": LaunchConfiguration("world")}],
                 output="screen",
+                **sensors,
             ),
             Node(
                 package="flytrack_world",
                 executable="sensor_corruptor",
                 parameters=[common],
                 output="screen",
+                **sensors,
             ),
         ]
     )

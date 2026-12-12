@@ -1,7 +1,11 @@
 """World/bridge processes only, so a policy artifact can be switched independently."""
 
+import atexit
+import os
+import tempfile
 from pathlib import Path
 
+import yaml
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction
@@ -123,15 +127,25 @@ def simulator(context, share, gz_share):
 def sensor_bridge(context, share):
     period = int(context.perform_substitution(LaunchConfiguration("clock_ms")))
     relay = period > 1
+    direct = relay and os.environ.get("FLYTRACK_V3_DIRECT_CLOCK") == "1"
+    config = share / "config/bridge.yaml"
+    if direct:
+        # Keep the original message bridges and QoS. Exactly one source owns /clock.
+        entries = yaml.safe_load(config.read_text())
+        keep = [e for e in entries if e["ros_topic_name"] != "/clock"]
+        if len(keep) + 1 != len(entries):
+            raise ValueError("Expected one Gazebo clock bridge")
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".yaml", delete=False) as tmp:
+            config = Path(tmp.name)
+            atexit.register(config.unlink, missing_ok=True)
+            yaml.safe_dump(keep, tmp)
     nodes = [
         Node(
             package="ros_gz_bridge",
             executable="parameter_bridge",
             name="sensor_bridge",
-            parameters=[
-                {"use_sim_time": not relay, "config_file": str(share / "config/bridge.yaml")}
-            ],
-            remappings=[("/clock", "/flytrack/raw_clock")] if relay else [],
+            parameters=[{"use_sim_time": not relay, "config_file": str(config)}],
+            remappings=[("/clock", "/flytrack/raw_clock")] if relay and not direct else [],
             output="screen",
         )
     ]
@@ -140,7 +154,7 @@ def sensor_bridge(context, share):
             Node(
                 package="flytrack_bringup",
                 executable="clock_relay",
-                parameters=[{"period_ms": period}],
+                parameters=[{"period_ms": period, "direct": direct}],
                 output="screen",
             )
         )

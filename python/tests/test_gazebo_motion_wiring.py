@@ -174,6 +174,25 @@ def test_world_launch_passes_motion_to_both_world_nodes(monkeypatch, tmp_path):
     spec = importlib.util.spec_from_file_location("world_launch_test", path)
     launch_file = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(launch_file)
+    share = path.parent.parent
+    clock = SimpleNamespace(perform_substitution=lambda _: "10")
+    monkeypatch.delenv("FLYTRACK_V3_DIRECT_CLOCK", raising=False)
+    bridge, relay = launch_file.sensor_bridge(clock, share)
+    assert bridge.kwargs["remappings"] == [("/clock", "/flytrack/raw_clock")]
+    assert relay.kwargs["parameters"] == [dict(period_ms=10, direct=False)]
+    monkeypatch.setenv("FLYTRACK_V3_DIRECT_CLOCK", "1")
+    direct, sender = launch_file.sensor_bridge(clock, share)
+    assert direct.kwargs["remappings"] == []
+    assert sender.kwargs["parameters"] == [dict(period_ms=10, direct=True)]
+    original = launch_file.yaml.safe_load((share / "config/bridge.yaml").read_text())
+    filtered = Path(direct.kwargs["parameters"][0]["config_file"])
+    assert launch_file.yaml.safe_load(filtered.read_text()) == [
+        r for r in original if r["ros_topic_name"] != "/clock"
+    ]
+    filtered.unlink()
+    single = SimpleNamespace(perform_substitution=lambda _: "1")
+    (unfiltered,) = launch_file.sensor_bridge(single, share)
+    assert unfiltered.kwargs["parameters"][0]["config_file"] == str(share / "config/bridge.yaml")
     actions = launch_file.generate_launch_description().args[0]
     argument = next(a for a in actions if a.args and a.args[0] == "target_motion")
     assert argument.kwargs["default_value"] == "curved"

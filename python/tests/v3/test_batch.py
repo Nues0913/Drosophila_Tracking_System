@@ -80,4 +80,13 @@ def test_intervention_slice_does_not_reach_main_or_leak_time(config):
     assert len(blocks(cfg, "VO-late", "v1compat")) == 1
     assert len(blocks(cfg, "VO3", "wind", secondary=False)) == 4
     assert len(blocks(cfg, "VO2", "wind")) == 4
-    assert len(blocks(cfg, "GRU3", "wind")) == 6
+    assert len(blocks(cfg, "GRU3", "wind")) == 8
+
+
+def test_gru_has_the_same_window_controls_but_no_speed_test(config):
+    cfg, _ = config
+    kinds = [label for label, _, _ in blocks(cfg, "GRU3", "wind")]
+    assert kinds[-2:] == ["odor_swap", "wind_rotate"]
+    assert "speed_clamp" not in kinds
+    assert len(blocks(cfg, "GRU3", "v1compat")) == 6
+    assert len(blocks(cfg, "GRU3", "wind", secondary=False)) == 4

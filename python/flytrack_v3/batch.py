@@ -20,8 +20,8 @@ def blocks(protocol, variant, world, *, parent_only=False, secondary=True):
         groups.extend(("sensitivity", "noise", s) for s in protocol["sensitivity"])
         if variant == "VO3":
             groups.append(("speed_clamp", "normal", None))
-            if world == "wind":
-                groups.extend((kind, "occlusion", None) for kind in ("odor_swap", "wind_rotate"))
+        if variant in ("VO3", "GRU3") and world == "wind":
+            groups.extend((kind, "occlusion", None) for kind in ("odor_swap", "wind_rotate"))
     return groups
 
 

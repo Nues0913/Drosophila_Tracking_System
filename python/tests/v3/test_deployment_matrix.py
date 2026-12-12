@@ -141,3 +141,54 @@ cfg, _ = protocol_files(sys.argv[1])
 assert len(list(cells(cfg, 'gazebo'))) == 36
 """
     subprocess.run([sys.executable, "-c", code, expected], cwd=ROOT, check=True)
+
+
+def test_no_unannounced_or_same_host_gazebo_invocation(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from flytrack_v3.train import sha256
+
+    from scripts.v3.deployment_matrix import check_external
+
+    boot = tmp_path / "worker"
+    boot.write_bytes(b"worker boot\n")
+    args = SimpleNamespace(engine="gazebo")
+    with pytest.raises(PermissionError, match="Notify"):
+        check_external(args, boot_id=boot)
+    args.gazebo_after_notice = "yes"
+    with pytest.raises(PermissionError, match="Notify"):
+        check_external(args, boot_id=boot)
+    args.gazebo_after_notice = sha256(boot)
+    monkeypatch.setenv("FLYTRACK_CLOCK_DOMAIN", sha256(boot))
+    with pytest.raises(PermissionError, match="local"):
+        check_external(args, boot_id=boot)
+    boot.write_bytes(b"another boot\n")
+    with pytest.raises(ValueError, match="clock domain"):
+        check_external(args, boot_id=boot)
+    monkeypatch.setenv("FLYTRACK_CLOCK_DOMAIN", sha256(boot))
+    check_external(args, boot_id=boot)
+    args.engine = "planar"
+    with pytest.raises(ValueError, match="planar"):
+        check_external(args, boot_id=boot)
+    check_external(SimpleNamespace(engine="planar"), boot_id=tmp_path / "unused")
+
+
+def test_each_gazebo_retry_pauses_before_creating_an_attempt(tmp_path):
+    from types import SimpleNamespace
+
+    from scripts.v3.deployment_matrix import execute, require_retry_notice
+
+    args = SimpleNamespace(engine="gazebo")
+    cell = Cell("pair", "VO3", "wind", "curved", "normal", 1460100000, 3)
+    folder = tmp_path / "retry-0"
+    require_retry_notice(args, cell, "initial")
+    with pytest.raises(PermissionError, match="retry-0"):
+        execute(args, {}, cell, folder, cell.base, 1)
+    assert not folder.exists()
+    args.gazebo_retry = str(cell.path / "retry-0")
+    require_retry_notice(args, cell, "retry-0")
+    with pytest.raises(PermissionError, match="retry-1"):
+        require_retry_notice(args, cell, "retry-1")
+    with pytest.raises(PermissionError, match="retry-0"):
+        require_retry_notice(args, replace(cell, world="v1compat"), "retry-0")
+    require_retry_notice(SimpleNamespace(engine="planar"), cell, "retry-1")

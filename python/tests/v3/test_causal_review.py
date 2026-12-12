@@ -257,6 +257,8 @@ def test_full_matrix_roundtrip_and_mutation(tmp_path, monkeypatch):
     for module in (review, matrix):
         monkeypatch.setattr(module, "protocol_files", lambda _: (cfg, {}))
         monkeypatch.setattr(module, "check_manifest", lambda *_: manifest)
+    # This fixture writes synthetic rows. No Gazebo process or host is used.
+    monkeypatch.setattr(matrix, "check_external", lambda args: None)
     monkeypatch.setenv("FLYTRACK_CLOCK_DOMAIN", "test")
     monkeypatch.setenv("FLYTRACK_V3_COMMAND_LOG", "1")
     files = []

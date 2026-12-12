@@ -11,6 +11,7 @@ import json
 import math
 import os
 import platform
+import re
 import subprocess
 import sys
 import time
@@ -240,11 +241,48 @@ def command(args, cfg, cell, folder, base, n):
     return cmd
 
 
+def check_external(args, *, boot_id=Path("/proc/sys/kernel/random/boot_id")):
+    """Require a fresh operator decision and a different Linux boot for formal Gazebo.
+
+    The flag is an operator attestation, not an automated notification. Neither
+    the operator host nor any permission is saved to the reusable matrix header.
+    """
+    origin = getattr(args, "gazebo_after_notice", None)
+    retry = getattr(args, "gazebo_retry", None)
+    if args.engine != "gazebo":
+        if origin is not None or retry is not None:
+            raise ValueError("Gazebo host options do not apply to planar runs")
+        return
+    if not origin or not re.fullmatch("[0-9a-f]{64}", origin):
+        raise PermissionError(
+            "Notify the user and wait for their external host for this Gazebo run. "
+            "Only then supply --gazebo-after-notice with the local controller boot digest."
+        )
+    actual = sha256(boot_id)
+    if actual == origin:
+        raise PermissionError("No formal Gazebo on the local controller or its containers")
+    if os.environ.get("FLYTRACK_CLOCK_DOMAIN") != actual:
+        raise ValueError("Gazebo sensor clock domain differs from the executing host")
+
+
+def require_retry_notice(args, cell, attempt):
+    """A valid result is never retried. Pause even for an eligible infrastructure retry."""
+    if args.engine != "gazebo" or attempt == "initial":
+        return
+    key = str(cell.path / attempt)
+    if getattr(args, "gazebo_retry", None) != key:
+        raise PermissionError(
+            f"Gazebo retry pending for {key}. Notify the user again, wait for their "
+            "host, then explicitly name this single attempt with --gazebo-retry."
+        )
+
+
 def execute(args, cfg, cell, folder, base, n):
     if folder.exists():
         if not (folder / "finished.json").exists() and not args.continue_interrupted:
             raise ValueError(f"inspect interrupted attempt before continuing: {folder}")
         return
+    require_retry_notice(args, cell, folder.name)
     cmd = command(args, cfg, cell, folder, base, n)
     folder.mkdir(exist_ok=False)
     write_new(folder / "started.json", dict(base=base, count=n, unix_s=time.time()))
@@ -299,6 +337,7 @@ def scenario_hashes(cfg, root=ROOT):
 
 
 def run(args):
+    check_external(args)
     cfg, _ = protocol_files(args.expected)
     manifest = check_manifest(args.actors, cfg, args.expected, True)
     binary = sha256(args.compact)
@@ -307,8 +346,6 @@ def run(args):
     cards = {a["variant"]: a["files"]["model_card.json"] for a in manifest["actors"]}
     env = {}
     if args.engine == "gazebo":
-        if not os.environ.get("FLYTRACK_CLOCK_DOMAIN"):
-            raise ValueError("set a common sensor and controller clock domain")
         os.environ["FLYTRACK_V3_COMMAND_LOG"] = "1"
         os.environ["FLYTRACK_V3_CONFIG_DIR"] = str(ROOT / "configs")
         names = (
@@ -396,4 +433,14 @@ if __name__ == "__main__":
     p.add_argument("--policy-cpu", type=int)
     p.add_argument("--clock-ms", type=int, choices=[1, 2, 5, 10], default=10)
     p.add_argument("--continue-interrupted", action="store_true")
+    p.add_argument(
+        "--gazebo-after-notice",
+        metavar="LOCAL_BOOT_SHA256",
+        help=("after a new notice and a user-selected host, supply the local boot digest"),
+    )
+    p.add_argument(
+        "--gazebo-retry",
+        metavar="CELL/RETRY",
+        help="only after a separate user notification for this exact infrastructure retry",
+    )
     raise SystemExit(run(p.parse_args()))

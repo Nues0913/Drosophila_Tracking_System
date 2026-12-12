@@ -1,0 +1,378 @@
+"""Run the pre-registered 2D or Gazebo matrix one cell at a time.
+
+Only absent or incomplete infrastructure samples are retried. Keep the initial
+record even after a successful retry. Never select by outcome or latency.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import platform
+import subprocess
+import sys
+import time
+from dataclasses import asdict, dataclass
+from itertools import product
+from pathlib import Path
+
+import torch
+from flytrack_v3.train import sha256
+
+from scripts.v3.bundles import check_manifest, inventory
+from scripts.v3.evaluate import protocol_files
+from scripts.v3.registry import read, write_new
+from scripts.v3.training_review import matches
+
+
+@dataclass(frozen=True)
+class Cell:
+    purpose: str
+    variant: str
+    world: str
+    motion: str
+    scenario: str
+    base: int
+    episodes: int
+
+    @property
+    def path(self):
+        return Path(self.purpose, self.variant, self.world, self.motion + "-" + self.scenario)
+
+
+def cells(cfg, engine):
+    if engine not in ("planar", "gazebo"):
+        raise ValueError("unknown backend")
+    d = cfg["deployment"]
+    seeds = cfg["episode_seeds"]
+    base = seeds["deployment"] + d["train_seed"] * seeds["stride"]
+    p = d["pairing"]
+    latency = d["latency"]
+    n = p["episodes_per_cell"]
+    if (
+        n * len(cfg["motions"]) * len(cfg["scenarios"]) != d["episodes_per_actor_world"]
+        or p["offset"] + n > latency["offset"]
+        or latency["offset"] + latency["episodes"] > seeds["stride"]
+        or d["retry"] != "infrastructure_only_once_same_seeds"
+    ):
+        raise ValueError("inconsistent deployment matrix")
+    for v, w in product(d["actors"], d["worlds"]):
+        for m, c in product(cfg["motions"], cfg["scenarios"]):
+            yield Cell("pair", v, w, m, c, base + p["offset"], n)
+    if engine == "gazebo":
+        for v, w in product(d["actors"], d["worlds"]):
+            yield Cell(
+                "latency",
+                v,
+                w,
+                latency["motion"],
+                latency["scenario"],
+                base + latency["offset"],
+                latency["episodes"],
+            )
+
+
+def read_rows(path):
+    if not path.is_file():
+        return []
+    rows = []
+    with path.open() as f:
+        for line in f:
+            if line.endswith("\n"):
+                rows.append(json.loads(line))
+    return rows
+
+
+def infrastructure(row, engine, cell, cfg):
+    """Valid low scores, slow commands, contacts and losses are never retried."""
+    if row is None:
+        return "missing completed row"
+    if engine == "planar":
+        return None
+    if not row["valid_episode"] or row["reason"] != "scenario_complete":
+        return "incomplete truth recording"
+    coverage = cfg["deployment"]["min_sample_coverage"]
+    if not math.isfinite(row["sample_coverage"]) or row["sample_coverage"] < coverage:
+        return "insufficient truth coverage"
+    if cell.purpose == "latency":
+        traces = row["causal_wall_trace_samples"]
+        invalid = row["causal_wall_invalid_traces"]
+        if not 0 <= invalid <= traces:
+            raise ValueError("impossible timing counts")
+        observed = max(traces, row.get("inference_wall_samples", 0))
+        if not traces or (traces - invalid) / observed < coverage:
+            return "incomplete clock-domain evidence"
+    return None
+
+
+def inspect_attempt(path, cell, engine, cfg, card, base, count, compact):
+    rows = read_rows(path / "episodes.jsonl")
+    if len(rows) > count:
+        raise ValueError("too many episodes")
+    if not rows:
+        return []
+    seed = cfg["deployment"]["train_seed"]
+    seconds = cfg["episode_seconds"]
+    if engine == "gazebo":
+        launch = read(path / "launch.json")
+        matches(launch, card=card, variant=cell.variant, training_seed=seed, compact=compact)
+        matches(
+            launch["arguments"],
+            world=cell.world,
+            scenario=cell.scenario,
+            motion=cell.motion,
+            base=base,
+            episodes=count,
+            seconds=seconds,
+        )
+    else:
+        if not (path / "manifest.json").is_file():
+            return []
+        meta = read(path / "manifest.json")
+        matches(
+            meta,
+            base=base,
+            count=count,
+            variant=cell.variant,
+            world=cell.world,
+            target_motion=cell.motion,
+            scenario=cell.scenario,
+            seed=seed,
+            seconds=seconds,
+            model_card_sha256=card,
+            compact=compact,
+            episodes=sha256(path / "episodes.jsonl"),
+        )
+    for i, row in enumerate(rows):
+        matches(
+            row,
+            model_card_sha256=card,
+            episode_id=i,
+            variant=cell.variant,
+            seed=seed,
+            scenario=cell.scenario,
+            target_motion=cell.motion,
+            environment_seed=base + i,
+            duration_s=seconds,
+        )
+        if engine == "planar":
+            matches(row, world=cell.world)
+    return rows
+
+
+def first_valid(path, cell, engine, cfg, card, compact, launch=None):
+    """Replay the same decision rule during execution and offline rechecking."""
+
+    def obtain(name, base, n):
+        folder = path / name
+        if launch is not None:
+            launch(folder, base, n)
+        if not folder.is_dir():
+            raise ValueError("missing attempt record")
+        data = folder / "data"
+        return inspect_attempt(data, cell, engine, cfg, card, base, n, compact)
+
+    rows = obtain("initial", cell.base, cell.episodes)
+    decisions = []
+    for i in range(cell.episodes):
+        row = rows[i] if i < len(rows) else None
+        problem = infrastructure(row, engine, cell, cfg)
+        name = "initial"
+        index = i
+        if problem:
+            name = f"retry-{i}"
+            retried = obtain(name, cell.base + i, 1)
+            row = retried[0] if retried else None
+            index = 0
+        elif (path / f"retry-{i}").exists():
+            raise ValueError("retry of valid episode")
+        error = infrastructure(row, engine, cell, cfg)
+        decisions.append(
+            dict(
+                environment_seed=cell.base + i,
+                retry_reason=problem,
+                attempt=name,
+                episode_id=index,
+                unavailable=error,
+            )
+        )
+    if {p.name for p in path.iterdir() if p.is_dir()} != {
+        "initial",
+        *[r["attempt"] for r in decisions],
+    }:
+        raise ValueError("unaccounted attempt directory")
+    return decisions
+
+
+def command(args, cfg, cell, folder, base, n):
+    model = args.actors / cell.variant / f"s{cfg['deployment']['train_seed']}"
+    module = "scripts.v3.gazebo_cell" if args.engine == "gazebo" else "scripts.v3.planar"
+    cmd = [
+        sys.executable,
+        "-u",
+        "-m",
+        module,
+        "--out",
+        str(folder / "data"),
+        "--artifact",
+        str(model),
+        "--compact",
+        str(args.compact),
+        "--world",
+        cell.world,
+        "--motion",
+        cell.motion,
+        "--scenario",
+        cell.scenario,
+        "--episodes",
+        str(n),
+        "--base",
+        str(base),
+        "--seconds",
+        str(cfg["episode_seconds"]),
+    ]
+    if args.engine == "gazebo":
+        timeout = n * cfg["episode_seconds"] * 6 + 240
+        cmd.extend(["--clock-ms", str(args.clock_ms), "--timeout", str(timeout)])
+        if args.policy_cpu is not None:
+            cmd.extend(["--policy-cpu", str(args.policy_cpu)])
+    return cmd
+
+
+def execute(args, cfg, cell, folder, base, n):
+    if folder.exists():
+        if not (folder / "finished.json").exists() and not args.continue_interrupted:
+            raise ValueError(f"inspect interrupted attempt before continuing: {folder}")
+        return
+    cmd = command(args, cfg, cell, folder, base, n)
+    folder.mkdir(exist_ok=False)
+    write_new(folder / "started.json", dict(base=base, count=n, unix_s=time.time()))
+    start = time.monotonic()
+    with (folder / "runner.log").open("x") as stream:
+        job = subprocess.run(cmd, stdout=stream, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+    write_new(
+        folder / "finished.json", dict(exit_code=job.returncode, seconds=time.monotonic() - start)
+    )
+    print(
+        "ATTEMPT",
+        cell.path,
+        folder.name,
+        job.returncode,
+        round(time.monotonic() - start, 1),
+        flush=True,
+    )
+
+
+def attempt_hashes(path):
+    return {p.name: inventory(p) for p in sorted(path.iterdir()) if p.is_dir()}
+
+
+def check_cell(path, cell, engine, cfg, card, compact):
+    summary = read(path / "result.json")
+    decisions = first_valid(path, cell, engine, cfg, card, compact)
+    matches(
+        summary,
+        cell=asdict(cell),
+        engine=engine,
+        card=card,
+        decisions=decisions,
+        files=attempt_hashes(path),
+    )
+    return decisions
+
+
+def run(args):
+    cfg, _ = protocol_files(args.expected)
+    manifest = check_manifest(args.actors, cfg, args.expected, True)
+    binary = sha256(args.compact)
+    if binary != manifest["compact"]:
+        raise ValueError("unverified CPU kernel")
+    cards = {a["variant"]: a["files"]["model_card.json"] for a in manifest["actors"]}
+    env = {}
+    if args.engine == "gazebo":
+        if not os.environ.get("FLYTRACK_CLOCK_DOMAIN"):
+            raise ValueError("set a common sensor and controller clock domain")
+        os.environ["FLYTRACK_V3_COMMAND_LOG"] = "1"
+        names = (
+            "LP_NUM_THREADS",
+            "EGL_PLATFORM",
+            "LIBGL_ALWAYS_SOFTWARE",
+            "MESA_GLTHREAD",
+            "vblank_mode",
+            "ROS_DISTRO",
+            "RMW_IMPLEMENTATION",
+            "FLYTRACK_V3_COMMAND_LOG",
+            "FLYTRACK_V3_DIRECT_CLOCK",
+            "FLYTRACK_V3_SENSOR_CPU",
+        )
+        env = {k: os.environ.get(k) for k in names}
+    data = dict(
+        protocol=args.expected,
+        engine=args.engine,
+        compact=binary,
+        policy_cpu=args.policy_cpu,
+        clock_ms=args.clock_ms if args.engine == "gazebo" else None,
+        cards=cards,
+        seal=manifest["seal"],
+        environment=env,
+        runner=sha256(__file__),
+        torch=str(torch.__version__),
+        python=platform.python_version(),
+        arch=platform.machine(),
+        actors=sha256(args.actors / "deployment.json"),
+    )
+    args.out.mkdir(parents=True, exist_ok=True)
+    header = args.out / "matrix.json"
+    if not header.exists():
+        write_new(header, data)
+    if read(header) != data:
+        raise ValueError("deployment settings changed")
+    results = {}
+    missing = 0
+    for cell in cells(cfg, args.engine):
+        path = args.out / cell.path
+        card = cards[cell.variant]
+        dest = path / "result.json"
+        if not dest.exists():
+            path.mkdir(parents=True, exist_ok=True)
+
+            def start(folder, base, n, cell=cell):
+                execute(args, cfg, cell, folder, base, n)
+
+            selection = first_valid(path, cell, args.engine, cfg, card, binary, start)
+            write_new(
+                dest,
+                dict(
+                    cell=asdict(cell),
+                    engine=args.engine,
+                    card=card,
+                    decisions=selection,
+                    files=attempt_hashes(path),
+                ),
+            )
+        records = check_cell(path, cell, args.engine, cfg, card, binary)
+        missing += sum(bool(x["unavailable"]) for x in records)
+        results[str(cell.path)] = sha256(dest)
+        print("RECORDED", cell.path, len(records), missing, flush=True)
+    final = dict(matrix=sha256(header), results=results, unavailable=missing)
+    marker = args.out / "index.json"
+    if not marker.exists():
+        write_new(marker, final)
+    if read(marker) != final:
+        raise ValueError("recorded result differs from prior pass")
+    print("FINISHED", args.engine, len(results), missing, sha256(marker))
+    return int(missing > 0)
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description=__doc__)
+    for key in ("actors", "out", "compact"):
+        p.add_argument("--" + key, type=Path, required=True)
+    p.add_argument("--expected", required=True)
+    p.add_argument("--engine", choices=["planar", "gazebo"], required=True)
+    p.add_argument("--policy-cpu", type=int)
+    p.add_argument("--clock-ms", type=int, choices=[1, 2, 5, 10], default=10)
+    p.add_argument("--continue-interrupted", action="store_true")
+    raise SystemExit(run(p.parse_args()))

@@ -46,6 +46,7 @@ def main():
     parser.add_argument("--offset", type=int, default=0)
     parser.add_argument("--scenarios", nargs="+", default=["occlusion", "normal"])
     parser.add_argument("--head", type=Path)
+    parser.add_argument("--joint", action="store_true")
     parser.add_argument("--replay", action="store_true", help="capture policy on CUDA")
     run(parser.parse_args())
 
@@ -97,11 +98,21 @@ def run(args):
     )
     backbone = digest(args.artifact / "SHA256SUMS")
     head = None
-    if args.head:
-        from flytrack_v3.train import load_head
+    joint = getattr(args, "joint", False)
+    if joint:
+        from flytrack_v3.joint import JointActor
 
-        head = load_head(args.head, backbone).to(device)
-    actor = TransferActor(policy, head)
+        if args.head:
+            from flytrack_v3.distill import load_joint
+
+            head = load_joint(args.head, backbone).to(device)
+        actor = JointActor(policy, head)
+    else:
+        if args.head:
+            from flytrack_v3.train import load_head
+
+            head = load_head(args.head, backbone).to(device)
+        actor = TransferActor(policy, head)
     if args.replay:
         from flytrack_v3.replay import ReplayActor
 
@@ -127,6 +138,7 @@ def run(args):
         "device": str(device),
         "scipy": args.scipy,
         "replay": args.replay,
+        "joint": joint,
     }
     print(json.dumps(meta), flush=True)
     with torch.no_grad(), ScipyInference() if args.scipy else nullcontext():

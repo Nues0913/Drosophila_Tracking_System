@@ -59,8 +59,9 @@ def parameters(envs, updates, epochs=4, minibatches=8, actor_lr=3e-4):
             raise ValueError("unexpected stage 2 setting")
         cfg[group][field] = value
     if (
-        envs < 20
-        or envs % 20
+        type(envs) is not int
+        or envs < 20
+        or (envs % 20 and envs != cfg["envs_per_instance"])
         or updates < 41
         or not 1 <= epochs <= 4
         or not 1 <= minibatches <= 8

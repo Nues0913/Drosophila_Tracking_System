@@ -1,10 +1,12 @@
 """V3 PPO keeps simulator state, teacher and critic outside the actor."""
 
+from collections import Counter
 from copy import deepcopy
 from types import SimpleNamespace
 
 import pytest
 import torch
+from flytrack_v2.train.config import scenario_rows
 from flytrack_v2.train.ppo import CRITIC_FEATURES, Critic, schedule
 from flytrack_v3.circuit import PLASTIC
 from torch import nn
@@ -34,6 +36,20 @@ def test_paper_warmup_and_development_budget():
     for values in [(20, 40), (21, 60), (20, 60, 0), (20, 60, 4, 7), (40, 60, 4, 8, 0.01)]:
         with pytest.raises(ValueError):
             parameters(*values)
+
+
+def test_full_manuscript_budget_and_largest_remainder():
+    cfg = parameters(256, 306)
+    assert cfg["rows"] == 1024 and cfg["micro_batch"] == 128
+    assert cfg["total_env_steps"] == 10027008
+    assert cfg["total_env_steps"] - cfg["rows"] * cfg["rollout_steps"] < 10000000
+    assert Counter(scenario_rows(cfg["scenarios"], 256)) == dict(
+        normal=103, occlusion=64, noise=51, conflict=38
+    )
+    assert schedule(40, cfg).kick_lambda > 0
+    assert schedule(305, cfg).kick_lambda == 0
+    with pytest.raises(ValueError):
+        parameters(256.0, 306)
 
 
 def test_rejection_of_spurious_step_count_and_kl_streak():

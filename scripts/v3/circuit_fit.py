@@ -17,7 +17,7 @@ from scripts.v3.circuit_data import target, training_set
 from scripts.v3.circuit_io import read, save_state, write_new
 from scripts.v3.circuit_world import DEV
 
-METRICS = ("loss", "imitation", "retention", "grad_norm", *PLASTIC)
+METRICS = ("loss", "imitation", "retention", "grad_norm", *PLASTIC, "pair")
 
 
 def restore_vectors(circuit, folder):
@@ -106,6 +106,7 @@ def rollback(circuit, origin, data, cfg, labels, weights):
         raise ValueError("inexact rescue")
     return dict(
         reduction="ordered CSR",
+        objective="imitation and retention only",
         multiplications=mode.calls,
         sequences=len(current),
         before=before,

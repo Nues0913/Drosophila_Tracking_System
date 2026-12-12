@@ -11,6 +11,7 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 
+from .chemistry import alternatives, pair_cost
 from .circuit import PLASTIC, changes, check_anatomy, frozen_fingerprint
 from .stability import SynapticBudget, stability
 
@@ -29,6 +30,9 @@ class Fit:
     risk: float = 1.0
     teacher: str = "radial"
     row_cap: float = 0.0
+    pair_weight: float = 0.0
+    odor_turn: float = 4.0
+    wind_turn: float = 0.5
 
     def __post_init__(self):
         if (
@@ -43,6 +47,9 @@ class Fit:
             or not 0 <= self.tau_factor <= 10
             or self.teacher not in {"radial", "paper", "pace"}
             or (self.row_cap != 0.0 and not 0.97 <= self.row_cap <= 0.999)
+            or not 0 <= self.pair_weight <= 10
+            or not 0 <= self.odor_turn <= 12
+            or not 0 <= self.wind_turn <= 3
         ):
             raise ValueError("invalid plasticity settings")
 
@@ -100,10 +107,22 @@ class Plasticity:
         cfg = self.cfg
         idx = torch.randint(len(labels), (cfg.batch,), generator=self.generator, device=self.device)
         self.optimizer.zero_grad(set_to_none=True)
-        y = sequence(self.p, data["code"][idx], data["initial"][idx])
+        code = data["code"][idx]
+        state = data["initial"][idx]
+        if cfg.pair_weight:
+            swap = torch.rand(cfg.batch, generator=self.generator, device=self.device) < 0.5
+            paired, target, mask = alternatives(
+                code, data["occluded"][idx], data["live"][idx], self.p.encoder, cfg, swap
+            )
+            y, alt = sequence(self.p, torch.cat((code, paired)), state.repeat(2, 1)).chunk(2)
+            pair = pair_cost(y, alt, target, mask)
+        else:
+            y = sequence(self.p, code, state)
+            pair = code.new_zeros(())
         loss, teacher, retention = imitation(
             y, labels[idx], data["original"][idx], weights[idx], cfg
         )
+        loss = loss + cfg.pair_weight * pair
         loss.backward()
         core = self.p.core
         # Per-path chemical offsets and generic gains would otherwise duplicate the same DOF.
@@ -124,7 +143,9 @@ class Plasticity:
             if self.budget:
                 self.budget.project(core)
         self.step += 1
-        return torch.stack((loss.detach(), teacher.detach(), retention.detach(), norm, *norms))
+        return torch.stack(
+            (loss.detach(), teacher.detach(), retention.detach(), norm, *norms, pair.detach())
+        )
 
     @torch.no_grad()
     def audit(self):

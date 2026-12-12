@@ -108,6 +108,7 @@ def review_engine(root, engine, actors, manifest, cfg, expected):
         actors=sha256(actors / "deployment.json"),
         seal=manifest["seal"],
         runner=sha256(matrix.__file__),
+        scenarios=matrix.scenario_hashes(cfg),
     )
     if engine == "gazebo":
         matches(meta["environment"], FLYTRACK_V3_COMMAND_LOG="1")

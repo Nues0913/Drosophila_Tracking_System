@@ -23,7 +23,7 @@ from flytrack_v3.train import sha256
 
 from scripts.v3.bundles import check_manifest, inventory
 from scripts.v3.checks import matches, protocol_files
-from scripts.v3.registry import read, write_new
+from scripts.v3.registry import ROOT, read, write_new
 
 
 @dataclass(frozen=True)
@@ -282,6 +282,22 @@ def check_cell(path, cell, engine, cfg, card, compact):
     return decisions
 
 
+def scenario_hashes(cfg, root=ROOT):
+    """Pin the four input files on Docker and on relocatable ROS installations."""
+    manifest = root / cfg["source"]["files"]
+    if sha256(manifest) != cfg["source"]["files_sha256"]:
+        raise ValueError("changed study source manifest")
+    registered = read(manifest)
+    hashes = {}
+    for scenario in cfg["scenarios"]:
+        rel = f"configs/scenarios/{scenario}.yaml"
+        digest = sha256(root / rel)
+        if registered.get(rel) != digest:
+            raise ValueError(f"changed scenario: {scenario}")
+        hashes[rel] = digest
+    return hashes
+
+
 def run(args):
     cfg, _ = protocol_files(args.expected)
     manifest = check_manifest(args.actors, cfg, args.expected, True)
@@ -294,6 +310,7 @@ def run(args):
         if not os.environ.get("FLYTRACK_CLOCK_DOMAIN"):
             raise ValueError("set a common sensor and controller clock domain")
         os.environ["FLYTRACK_V3_COMMAND_LOG"] = "1"
+        os.environ["FLYTRACK_V3_CONFIG_DIR"] = str(ROOT / "configs")
         names = (
             "LP_NUM_THREADS",
             "EGL_PLATFORM",
@@ -321,6 +338,7 @@ def run(args):
         seal=manifest["seal"],
         environment=env,
         runner=sha256(__file__),
+        scenarios=scenario_hashes(cfg),
         torch=str(torch.__version__),
         python=platform.python_version(),
         arch=platform.machine(),

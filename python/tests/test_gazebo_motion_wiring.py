@@ -204,7 +204,13 @@ def test_world_launch_passes_motion_to_both_world_nodes(monkeypatch, tmp_path):
     with pytest.raises(ValueError):
         launch_file.generate_launch_description()
     monkeypatch.delenv("FLYTRACK_V3_SENSOR_CPU")
+    monkeypatch.setenv("FLYTRACK_V3_CONFIG_DIR", "relative")
+    with pytest.raises(ValueError, match="absolute"):
+        launch_file.generate_launch_description()
+    monkeypatch.setenv("FLYTRACK_V3_CONFIG_DIR", "/example/configs")
     actions = launch_file.generate_launch_description().args[0]
+    config = next(a for a in actions if a.args and a.args[0] == "scenario_config")
+    assert config.kwargs["default_value"].args[0][0] == "/example/configs/scenarios"
     assert not any("prefix" in a.kwargs for a in actions if isinstance(a, Node))
     argument = next(a for a in actions if a.args and a.args[0] == "target_motion")
     assert argument.kwargs["default_value"] == "curved"

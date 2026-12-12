@@ -164,6 +164,9 @@ def sensor_bridge(context, share):
 def generate_launch_description():
     share = Path(get_package_share_directory("flytrack_bringup"))
     gz_share = Path(get_package_share_directory("ros_gz_sim"))
+    config_root = Path(os.environ.get("FLYTRACK_V3_CONFIG_DIR", "/workspace/configs"))
+    if not config_root.is_absolute():
+        raise ValueError("expected an absolute config directory")
     # On small machines the rendering process can contend with the Python
     # sensor processes. Leave all affinity masks unchanged by default.
     sensors = {}
@@ -188,7 +191,7 @@ def generate_launch_description():
     return LaunchDescription(
         [
             DeclareLaunchArgument(
-                "sensor_contract", default_value="/workspace/configs/sensor_contract.json"
+                "sensor_contract", default_value=str(config_root / "sensor_contract.json")
             ),
             DeclareLaunchArgument("scenario", default_value="normal"),
             DeclareLaunchArgument(
@@ -200,7 +203,7 @@ def generate_launch_description():
             DeclareLaunchArgument(
                 "scenario_config",
                 default_value=PathJoinSubstitution(
-                    ["/workspace/configs/scenarios", [scenario, ".yaml"]]
+                    [str(config_root / "scenarios"), [scenario, ".yaml"]]
                 ),
             ),
             DeclareLaunchArgument("episode_seconds", default_value="60"),

@@ -1,11 +1,30 @@
 import json
+import shutil
 from dataclasses import replace
 
 import pytest
 
-from scripts.v3.deployment_matrix import Cell, cells, first_valid, infrastructure
+from scripts.v3.deployment_matrix import Cell, cells, first_valid, infrastructure, scenario_hashes
 from scripts.v3.evaluate import protocol_files
-from scripts.v3.registry import write_new
+from scripts.v3.registry import ROOT, write_new
+
+
+def test_relocated_scenarios_must_match_frozen_inputs(tmp_path):
+    cfg, _ = protocol_files()
+    manifest = cfg["source"]["files"]
+    original = scenario_hashes(cfg)
+    assert len(original) == 4
+    for name in [manifest, *original]:
+        dst = tmp_path / name
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / name, dst)
+    assert scenario_hashes(cfg, tmp_path) == original
+    (tmp_path / "configs/scenarios/normal.yaml").write_text("tampered")
+    with pytest.raises(ValueError, match="changed scenario"):
+        scenario_hashes(cfg, tmp_path)
+    (tmp_path / manifest).write_text("{}")
+    with pytest.raises(ValueError, match="source manifest"):
+        scenario_hashes(cfg, tmp_path)
 
 
 def test_pairing_grid_and_latency_offsets():

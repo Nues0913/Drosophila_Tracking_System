@@ -14,10 +14,14 @@ from .actor import WIDTH, TransferActor, bilateral_indices
 from .distill import load_joint
 from .joint import TAUS, JointActor, JointHead, paired_nodes
 from .joint import WIDTH as JOINT_WIDTH
+from .learn import load_memory
+from .memory import MemoryActor, MemoryHead, visual_bank
 from .train import load_head, sha256
 
 
 def _load_readout(folder, backbone, kind):
+    if kind == "memory":
+        return load_memory(folder, backbone)
     if kind == "speed":
         return load_head(folder, backbone)
     if kind == "joint":
@@ -31,6 +35,8 @@ def export_bundle(backbone, head, out):
     parent_hash = sha256(backbone / "SHA256SUMS")
     report = json.loads((head / "model_card.json").read_text())
     kind = "joint" if "hidden" in report["settings"] else "speed"
+    if report["settings"].get("recipe") == "memory":
+        kind = "memory"
     loaded = _load_readout(head, parent_hash, kind)
     count = sum(p.numel() for p in loaded.parameters())
     if count != report["parameters"]:
@@ -109,6 +115,9 @@ class RuntimeAdapter(nn.Module):
         super().__init__()
         self.policy, self.head = policy, head
         self.joint = isinstance(head, JointHead)
+        self.memory = isinstance(head, MemoryHead)
+        if self.memory:
+            self.register_buffer("bank", visual_bank(policy.contract, "cpu"), persistent=False)
         if isinstance(policy, GRUPolicyV2):
             nodes = torch.arange(policy.central_state_size)
             indices = None
@@ -116,13 +125,19 @@ class RuntimeAdapter(nn.Module):
             nodes = torch.tensor(policy.graph.node_ids, dtype=torch.int64)
             indices = (
                 paired_nodes(policy, "cpu")
-                if self.joint
+                if self.joint or self.memory
                 else bilateral_indices(policy.graph, "cpu")
             )
         self.register_buffer("node_ids", nodes, persistent=False)
         self.register_buffer("indices", indices, persistent=False)
 
     def initial_state(self, batch_size, device):
+        if self.memory:
+            return (
+                self.policy.initial_sensory_state(batch_size, device),
+                self.policy.initial_central_state(batch_size, device),
+                torch.zeros(1, batch_size, self.head.hidden, device=device),
+            )
         return (
             self.policy.initial_sensory_state(batch_size, device),
             self.policy.initial_central_state(batch_size, device),
@@ -140,10 +155,17 @@ class RuntimeAdapter(nn.Module):
             valid = obs["valid"]
             obs["valid"] = torch.cat((valid, torch.zeros_like(valid[:, :1])), dim=1)
             obs["wind"] = valid.new_zeros(len(valid), 2)
-        actor = (JointActor if self.joint else TransferActor)(self.policy, self.head)
-        actor.indices = self.indices
-        actor.sensory, actor.central, actor.history, actor.fresh = state
-        action = actor.act(obs, None)
-        state = (actor.sensory, actor.central, actor.history, actor.fresh)
+        if self.memory:
+            actor = MemoryActor(self.policy, self.head)
+            actor.indices, actor.bank = self.indices, self.bank
+            actor.sensory, actor.central, actor.hidden = state
+            action = actor.act(obs, None)
+            state = (actor.sensory, actor.central, actor.hidden)
+        else:
+            actor = (JointActor if self.joint else TransferActor)(self.policy, self.head)
+            actor.indices = self.indices
+            actor.sensory, actor.central, actor.history, actor.fresh = state
+            action = actor.act(obs, None)
+            state = (actor.sensory, actor.central, actor.history, actor.fresh)
         core = getattr(self.policy, "core", None)
         return action, state, core.rates(actor.central) if core is not None else actor.central

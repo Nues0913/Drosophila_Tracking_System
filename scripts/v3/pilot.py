@@ -46,7 +46,9 @@ def main():
     parser.add_argument("--offset", type=int, default=0)
     parser.add_argument("--scenarios", nargs="+", default=["occlusion", "normal"])
     parser.add_argument("--head", type=Path)
-    parser.add_argument("--joint", action="store_true")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--joint", action="store_true")
+    group.add_argument("--memory", action="store_true")
     parser.add_argument("--replay", action="store_true", help="capture policy on CUDA")
     run(parser.parse_args())
 
@@ -99,7 +101,18 @@ def run(args):
     backbone = digest(args.artifact / "SHA256SUMS")
     head = None
     joint = getattr(args, "joint", False)
-    if joint:
+    memory = getattr(args, "memory", False)
+    if memory:
+        from flytrack_v3.memory import MemoryActor
+
+        if joint or args.replay:
+            raise ValueError("memory readouts only support eager inference")
+        if args.head:
+            from flytrack_v3.learn import load_memory
+
+            head = load_memory(args.head, backbone).to(device)
+        actor = MemoryActor(policy, head)
+    elif joint:
         from flytrack_v3.joint import JointActor
 
         if args.head:
@@ -139,6 +152,7 @@ def run(args):
         "scipy": args.scipy,
         "replay": args.replay,
         "joint": joint,
+        "memory": memory,
     }
     print(json.dumps(meta), flush=True)
     with torch.no_grad(), ScipyInference() if args.scipy else nullcontext():

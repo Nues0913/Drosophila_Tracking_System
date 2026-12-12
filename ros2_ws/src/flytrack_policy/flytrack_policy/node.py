@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import signal
 import time
 
@@ -111,6 +112,10 @@ class ConnectomePolicyNode(Node):
             artifact, device=device
         )
         check_deployment_contract(str(self.get_parameter("sensor_contract_json").value), contract)
+        if self.artifact_spec == "v3" and os.environ.get("FLYTRACK_V3_CPU_LIBRARY"):
+            from flytrack_v3.compact import prepare_runtime
+
+            policy = prepare_runtime(policy, os.environ["FLYTRACK_V3_CPU_LIBRARY"])
         self.contract = contract
         self.vision_kernel = str(self.get_parameter("vision_kernel").value)
         if self.vision_kernel not in CAMERA_KERNELS:

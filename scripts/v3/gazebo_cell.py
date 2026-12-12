@@ -55,12 +55,16 @@ def run(args):
         MKL_NUM_THREADS="1",
         ROS_AUTOMATIC_DISCOVERY_RANGE="LOCALHOST",
     )
+    env.pop("FLYTRACK_V3_CPU_LIBRARY", None)
+    if args.compact:
+        env["FLYTRACK_V3_CPU_LIBRARY"] = str(args.compact.resolve(strict=True))
     workers = []
     manifest = {
         "arguments": {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()},
         "card": sha256(card_path),
         "variant": card["variant"],
         "training_seed": seed,
+        "compact": sha256(args.compact) if args.compact else None,
         "narrow": sha256(args.narrow) if args.narrow else None,
         "commands": {},
     }
@@ -177,7 +181,9 @@ def run(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--artifact", type=Path, required=True)
-    parser.add_argument("--narrow", type=Path)
+    backend = parser.add_mutually_exclusive_group()
+    backend.add_argument("--narrow", type=Path)
+    backend.add_argument("--compact", type=Path)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--world", choices=["v1compat", "wind"], required=True)
     parser.add_argument("--motion", choices=["curved", "wander"], required=True)

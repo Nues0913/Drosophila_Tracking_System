@@ -8,7 +8,7 @@ import time
 import uuid
 from pathlib import Path
 
-SENSORS = ("left", "right", "odor")
+SENSORS = ("left", "right", "odor", "wind")
 
 
 def header_key(sensor: str, header) -> tuple[str, int, int]:
@@ -84,7 +84,7 @@ class PolicyProfiler:
         references = []
         if not self.enabled:
             return references
-        for index, sensor in enumerate(SENSORS):
+        for index, sensor in enumerate(SENSORS[: len(valid)]):
             header_key_value = None
             received_ns = 0
             current = latest[index]

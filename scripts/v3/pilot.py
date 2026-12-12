@@ -46,7 +46,11 @@ def main():
     parser.add_argument("--offset", type=int, default=0)
     parser.add_argument("--scenarios", nargs="+", default=["occlusion", "normal"])
     parser.add_argument("--head", type=Path)
-    args = parser.parse_args()
+    parser.add_argument("--replay", action="store_true", help="capture policy on CUDA")
+    run(parser.parse_args())
+
+
+def run(args):
     cfg = ROOT / "configs/v3/evaluation_protocol.yaml"
     protocol = yaml.safe_load(cfg.read_text())
     parent = ROOT / protocol["parent"]
@@ -98,6 +102,10 @@ def main():
 
         head = load_head(args.head, backbone).to(device)
     actor = TransferActor(policy, head)
+    if args.replay:
+        from flytrack_v3.replay import ReplayActor
+
+        actor = ReplayActor(actor)
     recorder = ProgressRecorder(world, actor)
     args.out.mkdir(parents=True, exist_ok=False)
     source = {
@@ -118,6 +126,7 @@ def main():
         "torch": str(torch.__version__),
         "device": str(device),
         "scipy": args.scipy,
+        "replay": args.replay,
     }
     print(json.dumps(meta), flush=True)
     with torch.no_grad(), ScipyInference() if args.scipy else nullcontext():
@@ -155,7 +164,8 @@ def main():
             {k: sum(r[k] for r in block) for k in ("collision", "success")},
             flush=True,
         )
-    print(meta["seconds"], "seconds")
+    print(meta["seconds"], "seconds", flush=True)
+    return records
 
 
 if __name__ == "__main__":

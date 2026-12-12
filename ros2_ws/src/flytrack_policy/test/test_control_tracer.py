@@ -163,3 +163,21 @@ def test_profiler_off_tracer_preserves_trace_and_reset_behavior():
 
     assert submit(tracer) == (1, "publisher_called")
     assert [message.command_sequence for message in node.publisher.messages] == [1]
+
+
+def test_wind_is_a_required_fourth_contributor_and_resets():
+    node = FakeNode()
+    tracer = ControlTracer(node, wind=True)
+    for i, sensor in enumerate(("left", "right", "odor", "wind")):
+        message = sensor_timing(sensor)
+        tracer.received(i, message.header, 130 + i)
+        if sensor != "wind":
+            tracer.on_timing(message)
+    assert tracer.command(Time(sec=2), 200, 210, [True] * 4, [1.25] * 4, True) == (0, "pending")
+    assert not node.publisher.messages
+    tracer.on_timing(sensor_timing("wind"))
+    (trace,) = node.publisher.messages
+    assert [s.sensor for s in trace.samples] == ["left", "right", "odor", "wind"]
+    assert list(trace.policy_received_monotonic_ns) == [130, 131, 132, 133]
+    tracer.reset()
+    assert tracer.latest == [None] * 4

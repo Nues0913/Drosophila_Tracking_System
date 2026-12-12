@@ -17,6 +17,7 @@ from flytrack_interfaces.msg import (
     ScenarioEvent,
     SensorTiming,
     TrackingMetrics,
+    WindReading,
 )
 from geometry_msgs.msg import PoseStamped, Twist
 from rclpy.executors import ExternalShutdownException
@@ -113,6 +114,9 @@ class EvaluatorNode(Node):
             OdorReading, "/fly/odor", lambda message: self.on_sensor("odor", message), sensor
         )
         self.create_subscription(
+            WindReading, "/fly/wind", lambda message: self.on_sensor("wind", message), sensor
+        )
+        self.create_subscription(
             Float64, "/fly/inference_latency_ms", self.on_inference_latency, sensor
         )
         self.create_subscription(
@@ -190,6 +194,7 @@ class EvaluatorNode(Node):
             self.event, self.parameters = message, parameters
             self.started_s = started_s
             self.last_sample_s = None
+            self.contact = "none"
             self.sensor_stamps.clear()
             self.pending_latency = None
             self.inference_latencies = []
@@ -206,12 +211,15 @@ class EvaluatorNode(Node):
         elif self.event is not None and message.episode_id == self.event.episode_id:
             try:
                 terminal = json.loads(message.parameters_json or "{}")
-                self.accumulator.collision |= bool(terminal.get("collision", False))
+                if terminal.get("collision", False):
+                    self.accumulator.collision = True
+                    if self.contact == "none":
+                        self.contact = terminal.get("contact", "unknown")
             except (json.JSONDecodeError, AttributeError):
                 pass
             self.finish("scenario_complete")
 
-    def _collision(self, distance):
+    def _contact_type(self, distance):
         position = self.agent.pose.position
         half = (
             float(self.parameters.get("arena_size_m", self.get_parameter("arena_size_m").value)) / 2
@@ -221,27 +229,27 @@ class EvaluatorNode(Node):
         )
         cx = float(self.parameters.get("arena_center_x", 0))
         cy = float(self.parameters.get("arena_center_y", 0))
-        if max(abs(position.x - cx), abs(position.y - cy)) + radius >= half:
-            return True
+        wall = max(abs(position.x - cx), abs(position.y - cy)) + radius >= half
         target_radius = float(
             self.parameters.get(
                 "target_radius_m", float(self.get_parameter("collision_distance_m").value) - radius
             )
         )
-        if distance <= radius + target_radius:
-            return True
+        target = distance <= radius + target_radius
+        if wall or target:
+            return "both" if wall and target else "wall" if wall else "target"
         for obstacle in self.parameters.get("obstacles", []):
             if "radius" in obstacle:
                 if math.hypot(
                     position.x - float(obstacle["x"]), position.y - float(obstacle["y"])
                 ) <= radius + float(obstacle["radius"]):
-                    return True
+                    return "obstacle"
                 continue
             x = min(max(position.x, float(obstacle["xmin"])), float(obstacle["xmax"]))
             y = min(max(position.y, float(obstacle["ymin"])), float(obstacle["ymax"]))
             if math.hypot(position.x - x, position.y - y) <= radius:
-                return True
-        return False
+                return "obstacle"
+        return "none"
 
     def sample(self):
         if self.accumulator is None or self.agent is None or self.target is None:
@@ -266,11 +274,14 @@ class EvaluatorNode(Node):
         distance = math.hypot(dx, dy)
         if not all(math.isfinite(value) for value in (distance, bearing, self.omega, elapsed)):
             return
+        contact = self._contact_type(distance)
+        if self.contact == "none":
+            self.contact = contact
         self.accumulator.append(
             distance,
             bearing,
             self.omega,
-            self._collision(distance),
+            contact != "none",
             occluded,
             elapsed,
             self.pending_latency,
@@ -370,6 +381,7 @@ class EvaluatorNode(Node):
             "target_motion": self.parameters.get("target_motion"),
             "model_card_sha256": self.model_card_sha256,
             "reason": reason,
+            "contact": self.contact,
             **values,
         }
         clean = {

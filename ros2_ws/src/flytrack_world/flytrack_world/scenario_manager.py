@@ -89,6 +89,7 @@ class ScenarioManagerNode(WorldNode):
         self._next_reset_s = self._last_clock_s + self.inter_episode_s
         self._last_occluded = False
         self._collision = False
+        self._contact = "none"
         self._event_parameters = {}
         self._prepare_poses()
         self._publish_event(False, "resetting")
@@ -151,6 +152,7 @@ class ScenarioManagerNode(WorldNode):
             "episode_start_s": self.started_at_s,
             "occluded": active and self.scenario_spec.occluded_at(now - self.started_at_s),
             "collision": self._collision,
+            "contact": self._contact,
             "target_motion": self._trajectory_config["motion"],
             "training_seed": self.training_seed,
             "environment_seed": self._episode_seed,
@@ -229,30 +231,31 @@ class ScenarioManagerNode(WorldNode):
         self._agent_stamp = self._target_stamp = -np.inf
         self._last_occluded = self.scenario_spec.occluded_at(0)
         self._collision = False
+        self._contact = "none"
         self._publish_event(True, "occlusion" if self._last_occluded else "tracking")
 
-    def _has_collision(self) -> bool:
+    def _contact_type(self) -> str:
         if self._agent is None:
-            return False
+            return "none"
         lower = np.asarray([self.arena_center_x, self.arena_center_y]) - self.arena_size_m / 2
         upper = lower + self.arena_size_m
-        if np.any(self._agent[:2] < lower + self.agent_radius_m) or np.any(
+        wall = np.any(self._agent[:2] < lower + self.agent_radius_m) or np.any(
             self._agent[:2] > upper - self.agent_radius_m
-        ):
-            return True
-        if (
+        )
+        target = (
             self._target is not None
             and np.linalg.norm(self._agent[:2] - self._target[:2])
             <= self.agent_radius_m + self.target_radius_m
-        ):
-            return True
+        )
+        if wall or target:
+            return "both" if wall and target else "wall" if wall else "target"
         for obstacle in self.obstacles:
             if "radius" in obstacle:
                 if (
                     np.linalg.norm(self._agent[:2] - [obstacle["x"], obstacle["y"]])
                     <= self.agent_radius_m + obstacle["radius"]
                 ):
-                    return True
+                    return "obstacle"
             else:
                 closest = np.clip(
                     self._agent[:2],
@@ -260,8 +263,8 @@ class ScenarioManagerNode(WorldNode):
                     [obstacle["xmax"], obstacle["ymax"]],
                 )
                 if np.linalg.norm(self._agent[:2] - closest) <= self.agent_radius_m:
-                    return True
-        return False
+                    return "obstacle"
+        return "none"
 
     def _end_episode(self, now: float):
         self.active = False
@@ -329,7 +332,8 @@ class ScenarioManagerNode(WorldNode):
             and self._target_stamp >= self.started_at_s
             and now - self._target_stamp <= self.contract.watchdog_s
         ):
-            self._collision |= self._has_collision()
+            self._contact = self._contact_type()
+            self._collision = self._contact != "none"
         if relative >= self.episode_seconds or self._collision:
             self._end_episode(now)
 

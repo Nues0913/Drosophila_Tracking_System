@@ -1,5 +1,5 @@
 # Original acquisition header plus the same-host CLOCK_MONOTONIC timeline.
-# sensor identifies left, right, or odor; header.stamp + sensor is the sample ID.
+# sensor identifies left, right, odor, or wind; header.stamp + sensor is the sample ID.
 # source_monotonic_ns=0 means source instrumentation is unavailable.
 std_msgs/Header header
 string sensor

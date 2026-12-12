@@ -23,7 +23,6 @@ from .artifact import load_deployment_policy
 from .contract import check_deployment_contract
 from .profiling import PolicyProfiler
 from .runtime import PolicyRuntime
-from .timing import SENSORS as TRACED_SENSORS
 from .timing import ControlTracer
 
 SENSOR_TOPICS = (
@@ -129,7 +128,7 @@ class ConnectomePolicyNode(Node):
             profiler_enabled=profiler_enabled,
             wind=self.world == "wind",
         )
-        self.tracer = ControlTracer(self)
+        self.tracer = ControlTracer(self, wind=self.world == "wind")
         camera_qos = QoSProfile(
             history=HistoryPolicy.KEEP_LAST, depth=2, reliability=ReliabilityPolicy.BEST_EFFORT
         )
@@ -237,12 +236,22 @@ class ConnectomePolicyNode(Node):
             self.profiler.end_sensor_callback(profile, time.monotonic_ns(), accepted)
 
     def wind_callback(self, message: WindReading) -> None:
-        # Not in the causal ControlTrace, which has a slot for each of v1's three sensors.
-        self.runtime.update_wind(
-            np.array([message.left, message.right], dtype=np.float32),
-            stamp_seconds(message.header),
-            valid=bool(message.valid),
-        )
+        received_ns = time.monotonic_ns()
+        profile = self.profiler.begin_sensor_callback("wind", message.header, received_ns)
+        accepted = False
+        try:
+            update_started_ns = time.monotonic_ns() if profile is not None else 0
+            accepted = self.runtime.update_wind(
+                np.array([message.left, message.right], dtype=np.float32),
+                stamp_seconds(message.header),
+                valid=bool(message.valid),
+            )
+            if profile is not None:
+                self.profiler.span(profile, "buffer_update", update_started_ns, time.monotonic_ns())
+            if accepted:
+                self.tracer.received(3, message.header, received_ns)
+        finally:
+            self.profiler.end_sensor_callback(profile, time.monotonic_ns(), accepted)
 
     def reset_callback(
         self, request: Trigger.Request, response: Trigger.Response
@@ -282,10 +291,10 @@ class ConnectomePolicyNode(Node):
                 publish_done_ns=published_ns,
                 spans_ns={"tick_error": [started_ns, publish_started_ns]},
                 samples=self.profiler.sensor_references(
-                    self.runtime.stamps, self.tracer.latest, [False, False, False]
+                    self.runtime.stamps, self.tracer.latest, [False] * len(self.runtime.stamps)
                 ),
                 inference_performed=False,
-                valid=[False, False, False],
+                valid=[False] * len(self.runtime.stamps),
             )
             return
         message = Twist()
@@ -293,8 +302,7 @@ class ConnectomePolicyNode(Node):
         publish_started_ns = time.monotonic_ns()
         self.command_publisher.publish(message)
         published_ns = time.monotonic_ns()
-        # The trace and profiler cover v1's three sensors; the wind slot (index 3) is left out.
-        traced = len(TRACED_SENSORS)
+        traced = len(self.runtime.stamps)
         samples = self.profiler.sensor_references(
             self.runtime.stamps[:traced], self.tracer.latest, valid[:traced]
         )
@@ -312,7 +320,11 @@ class ConnectomePolicyNode(Node):
             self.latency_publisher.publish(latency_message)
         if seconds < self.last_activity_stamp:
             self.last_activity_stamp = -float("inf")
-        if activity is not None and seconds - self.last_activity_stamp >= 0.1 - 1e-6:
+        if (
+            activity is not None
+            and seconds - self.last_activity_stamp >= 0.1 - 1e-6
+            and self.activity_publisher.get_subscription_count()
+        ):
             activity_message = NeuralActivity()
             activity_message.header.stamp = now.to_msg()
             activity_message.header.frame_id = "base_link"

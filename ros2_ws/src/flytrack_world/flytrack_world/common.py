@@ -25,6 +25,7 @@ PROTOCOL_FIELDS = {
     "episode_start_s",
     "occluded",
     "collision",
+    "contact",
     "target_motion",
     "plume_model",
     "plume_config",

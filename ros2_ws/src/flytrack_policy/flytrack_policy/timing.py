@@ -12,7 +12,7 @@ from flytrack_interfaces.msg import ControlTrace, SensorTiming
 from rclpy.qos import QoSProfile, ReliabilityPolicy
 
 TIMING_QOS = QoSProfile(depth=256, reliability=ReliabilityPolicy.RELIABLE)
-SENSORS = ("left", "right", "odor")
+SENSORS = ("left", "right", "odor", "wind")
 
 
 def key(sensor, stamp):
@@ -20,7 +20,8 @@ def key(sensor, stamp):
 
 
 class ControlTracer:
-    def __init__(self, node, on_trace_state=None):
+    def __init__(self, node, on_trace_state=None, *, wind=False):
+        self.sensors = SENSORS if wind else SENSORS[:3]
         self.domain = os.environ.get("FLYTRACK_CLOCK_DOMAIN", "")
         self.on_trace_state = on_trace_state
         self.publisher = node.create_publisher(ControlTrace, "/fly/control_trace", TIMING_QOS)
@@ -34,7 +35,7 @@ class ControlTracer:
     def reset(self):
         discarded = self.pending_trace_sequences()
         self.timings = OrderedDict()
-        self.latest = [None, None, None]
+        self.latest = [None] * len(self.sensors)
         self.pending = []
         return discarded
 
@@ -58,7 +59,11 @@ class ControlTracer:
         self.latest[sensor_index] = deepcopy(header), monotonic_ns
 
     def command(self, stamp, started_ns, published_ns, valid, runtime_stamps, inference):
+        if len(valid) != len(self.sensors) or len(runtime_stamps) != len(valid):
+            raise ValueError("Control trace sensor count differs from the actor inputs")
         trace = ControlTrace()
+        trace.policy_received_monotonic_ns = [0] * len(self.sensors)
+        trace.samples = [SensorTiming() for _ in self.sensors]
         trace.header.stamp, trace.header.frame_id = stamp, "base_link"
         trace.command_sequence = self.sequence
         self.sequence += 1
@@ -68,7 +73,7 @@ class ControlTracer:
         trace.inference_performed = bool(inference)
         trace.valid = [bool(value) for value in valid]
         identities = []
-        for index, sensor in enumerate(SENSORS):
+        for index, sensor in enumerate(self.sensors):
             sample = SensorTiming()
             sample.sensor = sensor
             current = self.latest[index]

@@ -1,0 +1,164 @@
+"""Bounded plasticity on existing synapses and cell-type membrane timescales.
+
+Only the core is differentiated. The 52 special gain labels use gain_delta
+instead of also updating the same coordinate in gain_theta.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import torch
+from torch import nn
+
+from .circuit import PLASTIC, changes, check_anatomy, frozen_fingerprint
+
+
+@dataclass(frozen=True)
+class Fit:
+    seed: int = 6201
+    batch: int = 64
+    lr: float = 0.0002
+    chemical_factor: float = 4.0
+    tau_factor: float = 1.0
+    max_delta: float = 0.08
+    turn: float = 0.25
+    anchor: float = 0.5
+    gap: float = 0.95
+    risk: float = 1.0
+    teacher: str = "radial"
+
+    def __post_init__(self):
+        if (
+            not 1 <= self.batch <= 1024
+            or not 0 < self.lr <= 0.01
+            or not 0 < self.max_delta <= 1
+            or not 0 <= self.turn <= 10
+            or not 0 <= self.anchor <= 100
+            or not 0 <= self.risk <= 10
+            or not 0.45 <= self.gap <= 1.5
+            or not 0 <= self.chemical_factor <= 20
+            or not 0 <= self.tau_factor <= 10
+            or self.teacher not in {"radial", "paper"}
+        ):
+            raise ValueError("invalid plasticity settings")
+
+
+def sequence(p, code, initial):
+    """Replay the encoded observations through the same complete recurrent core."""
+    voltage = initial
+    predictions = []
+    for sensory in code.unbind(1):
+        step = p.forward_code(sensory, voltage)
+        voltage = step.central_state
+        predictions.append(step.dist.mode())
+    return torch.stack(predictions, 1)
+
+
+def imitation(predicted, label, original, weights, cfg):
+    def distance(y):
+        delta = predicted - y
+        return (delta[..., 0] / 0.25).square() + cfg.turn * (delta[..., 1] / 1.5).square()
+
+    def weighted(errors):
+        return (errors * weights).sum() / weights.sum().clamp_min(1)
+
+    teacher = weighted(distance(label))
+    retention = weighted(distance(original))
+    return teacher + cfg.anchor * retention, teacher, retention
+
+
+class Plasticity:
+    """Train the selected vectors, leaving even the output biases and scales untouched."""
+
+    def __init__(self, circuit, cfg: Fit):
+        check_anatomy(circuit.policy, circuit.structural_control)
+        self.p = p = circuit.policy.requires_grad_(False)
+        self.cfg = cfg
+        self.frozen = frozen_fingerprint(p)
+        self.device = p.log_std.device
+        self.generator = torch.Generator(device=self.device).manual_seed(cfg.seed)
+        self.params = {name: param for name, param in p.named_parameters() if name in PLASTIC}
+        if set(self.params) != set(PLASTIC):
+            raise ValueError("missing parameters")
+        self.origin = {k: x.detach().clone() for k, x in self.params.items()}
+        factors = dict(zip(PLASTIC, (1.0, cfg.chemical_factor, cfg.tau_factor), strict=True))
+        groups = []
+        for k in PLASTIC:
+            if factors[k]:
+                groups.append(
+                    dict(params=[self.params[k].requires_grad_()], lr=cfg.lr * factors[k])
+                )
+        self.optimizer = torch.optim.Adam(groups)
+        self.step = 0
+
+    def update(self, data, labels, weights):
+        cfg = self.cfg
+        idx = torch.randint(len(labels), (cfg.batch,), generator=self.generator, device=self.device)
+        self.optimizer.zero_grad(set_to_none=True)
+        y = sequence(self.p, data["code"][idx], data["initial"][idx])
+        loss, teacher, retention = imitation(
+            y, labels[idx], data["original"][idx], weights[idx], cfg
+        )
+        loss.backward()
+        core = self.p.core
+        # Per-path chemical offsets and generic gains would otherwise duplicate the same DOF.
+        core.gain_theta.grad.index_fill_(0, core.plastic_index, 0.0)
+        norms = [
+            torch.linalg.vector_norm(t.grad) if t.grad is not None else loss.new_zeros(())
+            for t in (self.params[k] for k in PLASTIC)
+        ]
+        norm = nn.utils.clip_grad_norm_(
+            list(self.params.values()), max_norm=1.0, error_if_nonfinite=True
+        )
+        self.optimizer.step()
+        with torch.no_grad():
+            for k, x in self.params.items():
+                x.clamp_(self.origin[k] - cfg.max_delta, self.origin[k] + cfg.max_delta)
+            if cfg.chemical_factor:
+                core.project_plastic_()
+        self.step += 1
+        return torch.stack((loss.detach(), teacher.detach(), retention.detach(), norm, *norms))
+
+    @torch.no_grad()
+    def audit(self):
+        if frozen_fingerprint(self.p) != self.frozen:
+            raise ValueError("frozen parameter changed")
+        core = self.p.core
+        idx = core.plastic_index
+        if not torch.equal(core.gain_theta[idx], self.origin[PLASTIC[0]][idx]):
+            raise ValueError("chemical gain updated twice")
+        for name, param in self.p.named_parameters():
+            if name not in PLASTIC and (param.grad is not None or param.requires_grad):
+                raise ValueError("gradient outside the circuit")
+        tau = core.time_constants()
+        g = core.gains()
+        if (
+            not torch.isfinite(g).all()
+            or (g <= 0).any()
+            or not torch.isfinite(tau).all()
+            or (tau < 0.01).any()
+            or (tau > 10).any()
+            or (g[idx] < core.plastic_lo).any()
+            or (g[idx] > core.plastic_hi).any()
+            or not torch.equal(core.weight_values().sign(), core.signed_fraction.sign())
+        ):
+            raise ValueError("physiological constraint failed")
+        deltas = {}
+        for k, x in changes(self.p).items():
+            delta = (x - self.origin[k].cpu()).abs()
+            if float(delta.max()) > self.cfg.max_delta + 2e-5:
+                raise ValueError("update radius exceeded")
+            deltas[k] = dict(changed=int(delta.count_nonzero()), max_abs=float(delta.max()))
+        return dict(
+            step=self.step,
+            frozen=self.frozen,
+            updates=deltas,
+            nodes=self.p.graph.n_nodes,
+            edges=self.p.graph.n_edges,
+            signed_graph_unchanged=True,
+            tau_s=[float(tau.min()), float(tau.max())],
+            gain=[float(g.min()), float(g.max())],
+            effective_coordinates=sum(p.numel() for p in self.params.values() if p.requires_grad)
+            - idx.numel(),
+        )

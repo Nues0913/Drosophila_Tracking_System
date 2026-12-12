@@ -121,11 +121,12 @@ def evaluate(
     out.mkdir(parents=True, exist_ok=False)
     result = run_episodes(recorder, actor, seeds, 1200, snapshot_step=160)
     dynamics = fingerprint(changes(p))
+    variant = p.variant if dynamics == c.initial_dynamics else p.variant[:-1] + "3"
     records = to_records(
         result,
         rows,
         run_id=split,
-        variant=p.variant,
+        variant=variant,
         train_seed=p.config.init_seed,
         world=world,
         motion=motion,
@@ -149,7 +150,8 @@ def evaluate(
         motion=motion,
         n=n,
         offset=offset,
-        variant=p.variant,
+        variant=variant,
+        parent_variant=p.variant,
         seed=p.config.init_seed,
         parent=c.parent_digest,
         dynamics=dynamics,

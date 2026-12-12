@@ -71,7 +71,8 @@ def audit_round(p, data, inputs, cfg, card, state):
     draws = schedule(len(row), fit, card["step"], row.device, state["sampler"])
     z = latents(data["teacher"][use, burn:], p.contract)
     clipped = (z.abs() >= 3.0 - 1e-5) & live[..., None]
-    paired = pair_mask(data, p.encoder.chemical_columns, burn=burn, delay=fit["delay"])[use]
+    eligible = pair_mask(data, p.encoder.chemical_columns, burn=burn, delay=fit["delay"])[use]
+    paired = eligible if fit["pair_weight"] else torch.zeros_like(eligible)
     column = card["history_fields"].index("pair_steps")
     counts = torch.tensor([row[column] for row in state["history"]])
     if not torch.equal(paired.sum(1)[draws].sum(1).cpu(), counts):
@@ -114,8 +115,9 @@ def audit_round(p, data, inputs, cfg, card, state):
                 nll=loss_mass(live.sum(1), draws, group),
                 visible=loss_mass(visible.sum(1), draws, group),
                 pair=loss_mass(paired.sum(1), draws, group),
+                potential_pair_steps=int(eligible[group].sum()),
             )
-            if case != "occlusion" and paired[group].any():
+            if case != "occlusion" and eligible[group].any():
                 raise ValueError("mislabelled counterfactual")
             by[f"{name}/{case}"] = entry
     if sum(v["live"] for v in by.values()) != card["identity"]["samples"]:

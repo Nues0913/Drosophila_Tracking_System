@@ -1,0 +1,31 @@
+# Mechanism-first development only. No selection or formal scores.
+status: development
+study: circuit
+paper_sha256: 46fe91670ad08db71bc00bd2dad45b58050d7efaf24a749fbca34ff821620432
+parent: configs/v2/evaluation_protocol.yaml
+parent_sha256: 1b487492b6d91b259e6b2b528535ccd3299a5e74d4654e2ae89387aeef319aed
+parent_variants: [VO2, V2, O2]
+structural_controls: [RW2, ER2]
+train_seeds: [1, 2, 3, 4, 5]
+episode_seeds:
+  stride: 100000
+  collect: 1210000000
+  development: 1220000000
+  mechanism: 1230000000
+worlds: [v1compat, wind]
+motions: [curved, wander]
+scenarios: [normal, occlusion, noise, conflict]
+dt_s: 0.05
+episode_seconds: 60
+noise_scale: 0.75
+occlusion_s: [8, 38]
+trainable: [core.gain_theta, core.gain_delta, core.tau_theta]
+readout:
+  turn: [DNa01, DNa02, DNa03, DNb05, DNp09]
+  speed: [DNp09, DNb05]
+  frozen: true
+interventions:
+  cells: [LC10a, PFL3, DNb05, hDeltaC]
+  pathways: [[VA2_adPN, DNb05], [PFL3, DNa02], [LC9, DNp09], [FB5AB, hDeltaC]]
+  graph_seeds: [3901, 3902, 3903]
+  delayed_steps: [1, 5, 10, 20, 40, 80, 160]

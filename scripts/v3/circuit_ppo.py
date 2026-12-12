@@ -42,6 +42,7 @@ from flytrack_v3.stability import quiet
 from scripts.v3.circuit_audit import REGISTRY
 from scripts.v3.circuit_data import target, training_set
 from scripts.v3.circuit_fit import restore_vectors, rollback
+from scripts.v3.circuit_gate import qualification
 from scripts.v3.circuit_io import save_state, write_new
 from scripts.v3.circuit_world import DEV
 
@@ -324,6 +325,14 @@ def run(args):
         or stage1["fit"]["activity"] != cfg["activity_coef"]
     ):
         raise ValueError("require a signed, long-sequence Stage 1 actor")
+    retention = None
+    if args.parent == "VO2":
+        if not args.baseline or not args.candidate:
+            raise ValueError("VO2 PPO requires paired Stage 1 development archives")
+        evidence = qualification(circuit, source, args.baseline, args.candidate)
+        if not evidence["gate"]["eligible"]:
+            raise ValueError(f"rejected before PPO: {evidence['gate']}")
+        retention = dict(gate=evidence["gate"], archives=evidence["evidence"]["files"])
     teacher = build()
     restore_vectors(teacher, args.start)
     teacher = teacher.policy.requires_grad_(False)
@@ -352,6 +361,7 @@ def run(args):
         original=source["dynamics"],
         frozen=frozen_fingerprint(p),
         stage1=file_sha256(args.start / "model_card.json"),
+        retention=retention,
         data=[m["sha256"] for m in probes],
         collection_seed=seed,
         config=cfg,
@@ -483,6 +493,8 @@ if __name__ == "__main__":
     for name in ("models", "out", "start"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--probes", type=Path, nargs="+", required=True)
+    parser.add_argument("--baseline", type=Path, nargs="+")
+    parser.add_argument("--candidate", type=Path, nargs="+")
     parser.add_argument("--resume", type=Path)
     parser.add_argument("--revision", required=True)
     parser.add_argument("--parent", choices=PRIMARY + STRUCTURAL, default="VO2")

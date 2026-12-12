@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 import torch
+from flytrack_v3.deterministic import MatchedInference, multiply
 from flytrack_v3.lesions import (
     Perturbation,
     cells,
@@ -104,6 +105,18 @@ def test_imitation_stops_at_first_contact_and_keeps_teacher_out_of_codes():
     loss.backward()
     assert out.grad[0, 0].count_nonzero() and not out.grad[0, -1].count_nonzero()
     assert torch.equal(target(batch, teacher="paper")[0], batch["teacher"])
+
+
+def test_cuda_controls_reject_cpu_and_gradient_passes():
+    with pytest.raises(ValueError, match="inference only"), MatchedInference():
+        pass
+    with torch.no_grad(), MatchedInference() as mode:
+        a = torch.eye(4)
+        with pytest.raises(ValueError, match="CUDA"):
+            torch.sparse.mm(a.to_sparse_csr(), a)
+        assert mode.calls == 1
+        with pytest.raises(ValueError, match="CUDA"):
+            multiply(a, a)
 
 
 def test_circuit_evidence_is_never_overwritten(tmp_path):

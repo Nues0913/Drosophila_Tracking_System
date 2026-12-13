@@ -48,7 +48,8 @@ def protocol_files(expected):
         type(cfg["episode_seeds"]["deployment"]) is not int
         or cfg["episode_seeds"]["deployment"] <= 0
         or d["max_pose_skew_s"] != cfg["dt_s"] / 2
-        or not actors
+        or len(actors) != 2
+        or "VO3" not in actors
         or len(set(actors)) != len(actors)
         or not set(actors) <= {p[:-1] + "3" for p in portable.PRIMARY}
         or type(d["train_seed"]) is not int
@@ -63,6 +64,11 @@ def protocol_files(expected):
         or d["watchdog_s"] != 0.2
         or d["target_clock"] != "simulation"
         or d["latency"]["episodes"] != 15
+        or (d["latency"]["motion"], d["latency"]["scenario"]) != ("curved", "normal")
+        or d["latency_clock"] != "monotonic_shared_host"
+        or d["latency_metric"] != "oldest_required_sensor_generation_to_command_publish"
+        or d["episodes_per_actor_world"] != 24
+        or d["pairing"]["require_matching_success_and_contact"] is not True
         or d["pairing"]["episodes_per_cell"] != 3
         or not re.fullmatch("[a-f0-9]{64}", str(cfg["seal"]))
         or not re.fullmatch("[a-f0-9]{64}", str(cfg["compact"]))

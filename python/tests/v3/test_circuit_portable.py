@@ -17,8 +17,8 @@ from flytrack_v3.portable import (
 from flytrack_v3.world import WORLD_VERSION
 
 
-def miniature(folder):
-    names = expected("VO2", 1)
+def miniature(folder, parent="VO2", step=1):
+    names = expected(parent, 1)
     for name in names:
         path = folder / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -29,7 +29,7 @@ def miniature(folder):
         world_version=WORLD_VERSION,
         frozen_version=FROZEN_VERSION,
         architecture=ARCHITECTURE,
-        variant="VO3",
+        variant=parent[:-1] + "3",
         turn={k: list(ids) for k, ids in STEER.items()},
         speed=list(SPEED),
         parameters=list(PLASTIC),
@@ -37,10 +37,10 @@ def miniature(folder):
         dynamics="placeholder",
         vectors=file_sha256(folder / "vectors.pt"),
         provenance=dict(
-            parent_variant="VO2",
+            parent_variant=parent,
             train_seed=1,
-            parent=file_sha256(folder / base_path("VO2", 1) / "SHA256SUMS"),
-            step=1,
+            parent=file_sha256(folder / base_path(parent, 1) / "SHA256SUMS"),
+            step=step,
             revision="a" * 40,
             fit_card="b" * 64,
         ),

@@ -85,21 +85,18 @@ def matrix_fixture(tmp_path, monkeypatch):
     folder = tmp_path / "actors"
     compact = tmp_path / "cpu-binary-fixture"
     compact.write_bytes(b"fixture only")
-    model = folder / "VO3/s1"
-    card = miniature(model)
-    card["provenance"]["step"] = 306
-    (model / "model_card.json").write_text(json.dumps(card))
-    (model / "SHA256SUMS").write_text(
-        "".join(f"{sha256(model / name)}  {name}\n" for name in sorted(portable.expected("VO2", 1)))
-    )
-    rows = [dict(variant="VO3", seed=1, files=deploy.inventory(model))]
+    rows = []
+    for variant, parent in (("VO3", "VO2"), ("V3", "V2")):
+        model = folder / variant / "s1"
+        miniature(model, parent, step=306)
+        rows.append(dict(variant=variant, seed=1, files=deploy.inventory(model)))
     seal = hashlib.sha256(
         json.dumps(rows, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
     cfg = yaml.safe_load(deploy.PROTOCOL.read_text())
     cfg.update(status="frozen", compact=sha256(compact), seal=seal)
     cfg["episode_seeds"]["deployment"] = 100000
-    cfg["deployment"].update(actors=["VO3"], train_seed=1)
+    cfg["deployment"].update(actors=["VO3", "V3"], train_seed=1)
     protocol = tmp_path / "test-protocol.yaml"
     protocol.write_text(yaml.safe_dump(cfg))
     monkeypatch.setattr(deploy, "PROTOCOL", protocol)
@@ -110,15 +107,25 @@ def matrix_fixture(tmp_path, monkeypatch):
     )
     record = folder / "deployment.json"
     record.write_text(json.dumps(table))
-    return folder, model, cfg, expected, table, compact
+    return folder, folder / "VO3/s1", cfg, expected, table, compact
+
+
+def test_incomplete_deployment_cannot_be_frozen(matrix_fixture):
+    _, _, cfg, _, _, _ = matrix_fixture
+    cfg["deployment"]["actors"] = ["VO3"]
+    deploy.PROTOCOL.write_text(yaml.safe_dump(cfg))
+    with pytest.raises(ValueError, match="unregistered"):
+        deploy.protocol_files(sha256(deploy.PROTOCOL))
 
 
 def test_schema_two_manifest_binds_registered_bundle(matrix_fixture, monkeypatch):
-    folder, model, cfg, expected, table, _ = matrix_fixture
+    folder, _, cfg, expected, table, _ = matrix_fixture
     record = folder / "deployment.json"
     with pytest.raises(ValueError, match="registered"):
         deploy.check_manifest(folder, cfg, expected)
-    monkeypatch.setattr(portable, "RELEASES", frozenset({sha256(model / "SHA256SUMS")}))
+    monkeypatch.setattr(
+        portable, "RELEASES", frozenset(sha256(f) for f in folder.glob("*/s1/SHA256SUMS"))
+    )
     assert deploy.check_manifest(folder, cfg, expected) == table
     record.write_text(json.dumps(dict(table, seal="d" * 64)))
     with pytest.raises(ValueError, match="manifest"):
@@ -214,7 +221,9 @@ def test_positive_noninferiority_margin_is_negated_once():
 
 def test_cell_metadata_and_root_contract_without_launch(matrix_fixture, tmp_path, monkeypatch):
     folder, model, cfg, expected, table, compact = matrix_fixture
-    monkeypatch.setattr(portable, "RELEASES", frozenset({sha256(model / "SHA256SUMS")}))
+    monkeypatch.setattr(
+        portable, "RELEASES", frozenset(sha256(f) for f in folder.glob("*/s1/SHA256SUMS"))
+    )
     monkeypatch.setattr(gazebo_cell, "check_external", lambda _: None)
     cell = next(matrix.cells(cfg, "gazebo"))
     root = tmp_path / "matrix"

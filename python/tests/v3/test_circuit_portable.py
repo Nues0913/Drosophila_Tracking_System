@@ -14,6 +14,7 @@ from flytrack_v3.portable import (
     inspect,
     load_bundle,
 )
+from flytrack_v3.world import WORLD_VERSION
 
 
 def miniature(folder):
@@ -25,6 +26,7 @@ def miniature(folder):
     card = dict(
         spec_version="v3",
         schema_version=SCHEMA,
+        world_version=WORLD_VERSION,
         architecture=ARCHITECTURE,
         variant="VO3",
         turn={k: list(ids) for k, ids in STEER.items()},
@@ -57,6 +59,7 @@ def test_only_the_three_vectors_and_named_dns_are_accepted(tmp_path):
         {"speed": ["DNg100"]},
         {"parameters": [*PLASTIC, "controller"]},
         {"schema_version": 1},
+        {"world_version": "legacy"},
         {"readout": "memory"},
         {"variant": "GRU3"},
         {"provenance": {**card["provenance"], "train_seed": True}},

@@ -20,7 +20,6 @@ from flytrack_v2.train.config import CONFIG_DIR, read_yaml
 from flytrack_v2.train.ppo import (
     CRITIC_FEATURES,
     Critic,
-    PPOCollector,
     PPOSettings,
     _actor_replay,
     ppo_update,
@@ -38,9 +37,17 @@ from flytrack_v3.circuit import (
 )
 from flytrack_v3.ordered import OrderedInference
 from flytrack_v3.plasticity import Fit, Plasticity
-from flytrack_v3.ppo_likelihood import applied_spec, check_shares, collect_applied, update_applied
+from flytrack_v3.ppo_likelihood import (
+    applied_spec,
+    check_shares,
+    collect_applied,
+    update_applied,
+    verify_applied_boundary,
+)
 from flytrack_v3.ppo_reward import approach_spec, collect_with_cost
+from flytrack_v3.ppo_world import PPOCollector, verify_worlds
 from flytrack_v3.stability import quiet
+from flytrack_v3.world import WORLD_VERSION
 
 from scripts.v3.circuit_audit import REGISTRY
 from scripts.v3.circuit_data import target, training_set
@@ -248,7 +255,8 @@ def verify_checkpoint(saved, record, identity):
     speed = identity["algorithm"] == SPEED_STUDY
     names = {*PLASTIC, SPEED_GROUP} if speed else set(PLASTIC)
     if (
-        saved["identity"] != identity
+        identity.get("world_version") != WORLD_VERSION
+        or saved["identity"] != identity
         or record["identity"] != identity
         or identity["algorithm"] not in (ALGORITHM, SPEED_STUDY)
         or identity["study"] != (STUDY if speed else "circuit-development")
@@ -284,6 +292,9 @@ def verify_checkpoint(saved, record, identity):
         ):
             raise ValueError("PPO optimizer counters disagree")
     collection = saved["collector"]
+    verify_worlds(collection)
+    if "applied_ratio" in cfg:
+        verify_applied_boundary(collection, cfg["rows"])
     if (
         len(collection["worlds"]) != 4
         or collection["central"].shape[0] != cfg["rows"]
@@ -606,6 +617,7 @@ def run(args):
     data = {k: v[data["live"][:, config.burn]] for k, v in data.items()}
     labels, weights = target(data, teacher="paper")
     identity = dict(
+        world_version=WORLD_VERSION,
         study="circuit-development",
         algorithm=ALGORITHM,
         revision=args.revision,

@@ -89,6 +89,7 @@ def exported(root, circuit, record, models, weights):
     info = dict(
         spec_version="v3",
         schema_version=SCHEMA,
+        world_version=record["identity"]["world_version"],
         architecture=ARCHITECTURE,
         variant=parent[:-1] + "3",
         turn=STEER,

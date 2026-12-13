@@ -14,6 +14,7 @@ from flytrack_v3.circuit import PLASTIC, changes, fingerprint, frozen_fingerprin
 from flytrack_v3.ordered import OrderedInference
 from flytrack_v3.plasticity import Plasticity
 from flytrack_v3.stability import quiet
+from flytrack_v3.world import WORLD_VERSION
 
 from scripts.v3.circuit_data import join_history, target, training_set
 from scripts.v3.circuit_history import reference
@@ -40,7 +41,8 @@ def restore_vectors(circuit, folder):
     ident = card["identity"]
     policy = circuit.policy
     if (
-        ident["study"] != "circuit-development"
+        ident.get("world_version") != WORLD_VERSION
+        or ident["study"] != "circuit-development"
         or ident["protocol"] != file_sha256(DEV)
         or ident["variant"] != policy.variant
         or ident["seed"] != policy.config.init_seed
@@ -245,6 +247,7 @@ def fit(circuit, folders, out, config, updates, save_every, revision, *, resume=
     data = {k: x[use] for k, x in data.items()}
     labels, weights = target(data, config.gap, config.risk, config.teacher)
     identity = dict(
+        world_version=WORLD_VERSION,
         study="circuit-development",
         protocol=file_sha256(DEV),
         revision=revision,

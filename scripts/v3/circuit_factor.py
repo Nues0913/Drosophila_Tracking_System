@@ -25,6 +25,7 @@ from flytrack_v3.circuit import (
 from flytrack_v3.ordered import OrderedInference
 from flytrack_v3.plasticity import Fit, Plasticity
 from flytrack_v3.stability import quiet
+from flytrack_v3.world import WORLD_VERSION
 
 from scripts.v3.circuit_audit import REGISTRY
 from scripts.v3.circuit_data import target, training_set
@@ -196,7 +197,8 @@ def load_study(circuit, folder):
     info = card["identity"]
     name = info["extra"]
     if (
-        info["study"] != STUDY
+        info.get("world_version") != WORLD_VERSION
+        or info["study"] != STUDY
         or info["protocol"] != file_sha256(DEV)
         or info["seed"] != p.config.init_seed
         or info["variant"] != p.variant
@@ -260,6 +262,7 @@ def setup(circuit, args):
     use = data["live"][:, options.burn]
     data = {k: x[use] for k, x in data.items()}
     identity = dict(
+        world_version=WORLD_VERSION,
         study=STUDY,
         revision=args.revision,
         protocol=file_sha256(DEV),

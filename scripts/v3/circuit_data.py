@@ -17,6 +17,7 @@ from flytrack_v2.world.teacher import OcclusionTeacher, PrivilegedTeacher
 from flytrack_v3.chemistry import DETECT, WINDOW, present
 from flytrack_v3.circuit import changes, fingerprint, frozen_fingerprint, observations
 from flytrack_v3.diagnostics import kinematics
+from flytrack_v3.world import WORLD_VERSION
 
 from scripts.v3.circuit_io import read, save_state, write_new
 from scripts.v3.circuit_world import DEV, episode_numbers, settings, simulation
@@ -150,6 +151,7 @@ def collect(circuit, out, world, counts, offset, demo, chunk, revision, *, steps
     elapsed = time.monotonic() - started
     digest = save_state(p / "data.pt", data)
     meta = dict(
+        world_version=WORLD_VERSION,
         split="collect",
         variant=policy.variant,
         seed=seed,
@@ -223,7 +225,8 @@ def training_set(circuit, folders, device):
         seeds = episode_numbers(cfg, "collect", policy.config.init_seed, m["offset"], n)
         keys = {(m["world"], s) for s in seeds}
         if (
-            m.get("collection") != "observation-dagger-v1"
+            m.get("world_version") != WORLD_VERSION
+            or m.get("collection") != "observation-dagger-v1"
             or m.get("detect") != DETECT
             or m.get("pair_window") != WINDOW
             or m["split"] != "collect"

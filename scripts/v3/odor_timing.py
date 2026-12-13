@@ -17,6 +17,7 @@ from flytrack_v3.cpu import ScipyInference
 from flytrack_v3.deterministic import MatchedInference
 from flytrack_v3.diagnostics import Recorder
 from flytrack_v3.lesions import Perturbation, feedback_sets
+from flytrack_v3.world import WORLD_VERSION
 
 from scripts.v3.circuit_audit import REGISTRY, decode
 from scripts.v3.circuit_io import write_file, write_new
@@ -346,6 +347,7 @@ def run_cell(circuit, seed, cell, args):
     out = args.out / f"seed{seed}-{cell}"
     out.mkdir(parents=True, exist_ok=False)
     meta = dict(
+        world_version=WORLD_VERSION,
         study="odor-timing",
         revision=args.revision,
         protocol=file_sha256(DEV),

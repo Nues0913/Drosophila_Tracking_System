@@ -5,7 +5,9 @@ from __future__ import annotations
 import math
 
 import torch
-from flytrack_v2.world.v1compat import V1CompatWorld, wrap
+from flytrack_v2.world.v1compat import wrap
+
+from flytrack_v3.world import V3World
 
 CONTACTS = ("none", "target", "wall", "both")
 
@@ -22,7 +24,7 @@ def contact_code(xy, target, lower, upper, agent_radius, target_radius):
     return touching.int() + 2 * wall.int()
 
 
-class DiagnosticWorld(V1CompatWorld):
+class DiagnosticWorld(V3World):
     def _info(self, tracked, collision, distance, bearing, occluded):
         info = super()._info(tracked, collision, distance, bearing, occluded)
         state = self._state

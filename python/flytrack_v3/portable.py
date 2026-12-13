@@ -9,6 +9,8 @@ import torch
 from flytrack_core.contracts import file_sha256
 from torch import nn
 
+from flytrack_v3.world import WORLD_VERSION
+
 from .circuit import (
     PLASTIC,
     PRIMARY,
@@ -78,6 +80,7 @@ def card_fields(card):
     if (
         not isinstance(card, dict)
         or card.get("spec_version") != "v3"
+        or card.get("world_version") != WORLD_VERSION
         or card.get("schema_version") != SCHEMA
         or card.get("architecture") != ARCHITECTURE
         or card.get("parameters") != list(PLASTIC)
@@ -87,6 +90,7 @@ def card_fields(card):
         or set(card)
         != {
             "spec_version",
+            "world_version",
             "schema_version",
             "architecture",
             "parameters",

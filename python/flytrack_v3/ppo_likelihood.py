@@ -42,7 +42,9 @@ def check_shares(row, enabled):
 
 def applied_spec():
     return dict(
-        name="applied-action-v1",
+        name="applied-action-v2",
+        boundary="float32-applied-equality",
+        approximation="continuous-tails-and-interior",
         dt=0.05,
         speed_max=0.5,
         turn_max=1.5,
@@ -85,6 +87,44 @@ class AppliedLogRatio:
         return ratio
 
 
+def _velocity(features, speed):
+    # Columns 7 and 8 belong to the critic. Speed alone is normalized.
+    return torch.stack((features[..., 7] * speed, features[..., 8]), -1)
+
+
+def verify_applied_boundary(collection, rows):
+    """The independently recorded last motion must match the restored worlds."""
+    previous = collection.get("applied_previous")
+    worlds = collection.get("worlds", [])
+    spec = applied_spec()
+    if (
+        rows < 1
+        or not isinstance(previous, Tensor)
+        or previous.shape != (rows, 2)
+        or previous.dtype != torch.float32
+        or not previous.isfinite().all()
+        or (previous[:, 0] < 0).any()
+        or (previous[:, 0] > spec["speed_max"]).any()
+        or (previous[:, 1].abs() > spec["turn_max"]).any()
+        or len(worlds) != 4
+        or rows % 4
+    ):
+        raise ValueError("missing or invalid applied-action boundary")
+    for world, expected in zip(worlds, previous.chunk(4), strict=True):
+        action = world["state"].get("action")
+        steps = world["state"].get("steps")
+        if (
+            not isinstance(action, Tensor)
+            or action.dtype != previous.dtype
+            or action.device != previous.device
+            or not torch.equal(action, expected)
+            or not isinstance(steps, Tensor)
+            or steps.shape != (len(expected),)
+            or action[steps == 0].count_nonzero()
+        ):
+            raise ValueError("applied-action boundary disagrees with saved world")
+
+
 @torch.no_grad()
 def applied_ratio(rollout, trace, log_std, contract):
     """Derive the score after checking each transition, including terminal rows."""
@@ -124,8 +164,7 @@ def applied_ratio(rollout, trace, log_std, contract):
     dist = ActionDistribution(mean, log_std, speed, turn)
     if not torch.allclose(dist.log_prob(latent), rollout.logp, atol=2e-6, rtol=2e-6):
         raise ValueError("inconsistent behavior probabilities")
-    # Columns 7 and 8 belong to the critic. Speed alone is normalized.
-    previous = torch.stack((features[..., 7] * speed, features[..., 8]), -1).double()
+    previous = _velocity(features, speed).double()
     step = previous.new_tensor([contract.linear_accel_max, contract.angular_accel_max])
     step = step * contract.control_dt
     low, high = previous - step, previous + step
@@ -140,12 +179,17 @@ def applied_ratio(rollout, trace, log_std, contract):
     ):
         raise ValueError("physical action disagrees with the pre-reset transition")
     if len(trace) > 1:
-        continuous = ~(rollout.terminated[:-1] | rollout.truncated[:-1])
-        if not torch.equal(actual[:-1][continuous], previous[1:].float()[continuous]):
+        done = rollout.terminated[:-1] | rollout.truncated[:-1]
+        following = torch.where(done[..., None], 0.0, actual[:-1])
+        if not torch.equal(following, previous[1:].float()):
             raise ValueError("misaligned action history across a rollout")
 
-    lower = (raw < low) & (low > left) & active[..., None]
-    upper = (raw > high) & (high < right) & active[..., None]
+    # The world's final float32 rounding can merge an interior draw with a
+    # limited draw. Give the entire boundary class the same continuous tail
+    # at the double precision limit. Interior densities and tails still
+    # approximate continuous actions, without integrating quantization bins.
+    lower = (actual == low.float()) & (low > left) & active[..., None]
+    upper = (actual == high.float()) & (high < right) & active[..., None]
     side = upper.to(torch.int8) - lower.to(torch.int8)
     # Never evaluate logit or atanh at a global endpoint, including inactive
     # branches of torch.where. Use the center as a safe, unused placeholder.
@@ -176,6 +220,32 @@ def applied_ratio(rollout, trace, log_std, contract):
     return AppliedLogRatio(point, side, sigma, old, active), stats
 
 
+class _DecisionRecorder:
+    """Tap only the collector's sensory and decision calls.
+
+    initial_central_state stays bound to the original policy, so its internal
+    rest iterations never count as sampled actions, even on a cache miss.
+    """
+
+    def __init__(self, policy):
+        self.policy = policy
+        self.active = []
+        self.means = []
+
+    def __getattr__(self, name):
+        return getattr(self.policy, name)
+
+    def sense(self, obs, state):
+        # Match the world's pre-step watchdog, before modality or finite masks.
+        self.active.append((obs["valid"] > 0).any(-1))
+        return self.policy.sense(obs, state)
+
+    def forward_code(self, code, state):
+        step = self.policy.forward_code(code, state)
+        self.means.append(step.dist.mean.detach().clone())
+        return step
+
+
 class _MotionRecorder:
     """Save the pre-reset value before the next CUDA graph replay reuses the buffer."""
 
@@ -195,33 +265,36 @@ class _MotionRecorder:
 @torch.no_grad()
 def collect_applied(collector, steps, *, kickstart):
     policy = collector.policy
-    means = []
-
-    def record_mean(_readout, _rates, output):
-        # Observe the student's output without returning anything to the readout.
-        means.append(output.detach().clone())
-
     original = collector.worlds
+    decisions = _DecisionRecorder(policy)
     taps = [_MotionRecorder(w) for w in original]
-    collector.worlds = taps
+    collector.policy, collector.worlds = decisions, taps
     try:
-        with policy.readout.register_forward_hook(record_mean):
-            rollout, metrics = collector.collect_ppo(steps, kickstart=kickstart)
+        rollout, metrics = collector.collect_ppo(steps, kickstart=kickstart)
     finally:
-        collector.worlds = original
+        collector.policy, collector.worlds = policy, original
     if (
-        len(means) != steps
+        len(decisions.means) != steps
+        or len(decisions.active) != steps
         or len(taps) != 4
         or any(len(w.actual) != steps for w in taps)
         or rollout.code.shape != (*rollout.latent.shape[:2], 298)
     ):
         raise ValueError("incomplete four-world action trace")
     applied = torch.cat([torch.stack(w.actual) for w in taps], dim=1)
-    # VO2 and its matched graph controls use the full four-channel encoder.
-    # These flags only identify the simulated forced-stop rows after collection.
-    active = (rollout.code[..., -4:] > 0).any(-1)
-    trace = list(zip(means, applied, active, strict=True))
+    trace = list(zip(decisions.means, applied, decisions.active, strict=True))
     ratio, stats = applied_ratio(rollout, trace, policy.log_std, policy.contract)
+    previous = getattr(collector, "applied_previous", None)
+    if previous is None:
+        previous = torch.zeros_like(applied[0])
+    done = rollout.terminated[-1] | rollout.truncated[-1]
+    following = torch.where(done[:, None], 0.0, applied[-1])
+    speed = policy.contract.v_max
+    if not torch.equal(previous, _velocity(rollout.features[0], speed)) or not torch.equal(
+        following, _velocity(rollout.last_features, speed)
+    ):
+        raise ValueError("misaligned action history at rollout boundary")
+    collector.applied_previous = following
     return rollout, dict(metrics, **stats), ratio
 
 
@@ -246,7 +319,7 @@ def update_applied(
     speed_groups=ppo.SPEED_GROUPS,
     turn_groups=ppo.TURN_GROUPS,
 ):
-    """V3's full-minibatch actor updates, using the frozen V2 replay and GAE.
+    """V3's actor updates, using the frozen V2 replay and GAE.
 
     This path is only used after critic warmup. It keeps V2's loss, order of
     operations, clipping and early stopping. Only the policy ratio changes.
@@ -255,12 +328,16 @@ def update_applied(
     if (
         not actor_on
         or speed_trains_readout
-        or n != micro_batch * settings.minibatches
+        or settings.minibatches < 1
+        or n % settings.minibatches
+        or type(micro_batch) is not int
+        or not 1 <= micro_batch <= n // settings.minibatches
         or not isinstance(action_log_ratio, AppliedLogRatio)
         or (kick_lambda > 0 and rollout.teacher_mean is None)
         or "catchup" in turn_groups
     ):
         raise ValueError("expected the registered fixed-readout V3 actor update")
+    minibatch = n // settings.minibatches
     advantages, returns, values = ppo.advantages_and_returns(
         critic, rollout, settings.gamma, settings.gae_lambda
     )
@@ -277,51 +354,67 @@ def update_applied(
         if coef:
             if labels is None or rollout.speed_group is None:
                 raise ValueError("missing teacher labels")
-            auxiliaries.append((i, name, coef, scale, ppo.group_table(groups, device), labels))
+            group = ppo.group_table(groups, device)[rollout.speed_group.long()]
+            auxiliaries.append((i, name, coef, scale, group, labels))
     for _epoch in range(settings.epochs):
         order = torch.randperm(n, generator=generator, device="cpu").to(device)
         metrics = {}
-        for rows in order.split(micro_batch):
+        for rows in order.split(minibatch):
             actor_optimizer.zero_grad(set_to_none=True)
             critic_optimizer.zero_grad(set_to_none=True)
-            residual = critic(rollout.features[:, rows]) - target[:, rows]
-            value = (0.5 * residual.square()).mean()
-            _, entropy, means, activity, mode = ppo._actor_replay(
-                policy, rollout, rows, speed_readout=False
-            )
-            log_ratio = action_log_ratio(means, rows)
-            ratio = log_ratio.exp()
-            adv = normalized[:, rows]
-            clipped = ratio.clamp(1 - settings.clip, 1 + settings.clip)
-            surrogate = -torch.minimum(ratio * adv, clipped * adv).mean()
-            loss = (
-                settings.value_coef * value
-                + surrogate
-                - settings.entropy_coef * entropy.mean()
-                + settings.activity_coef * activity.mean()
-            )
-            terms = dict(
-                value_loss=value.detach(),
-                policy_loss=surrogate.detach(),
-                entropy=entropy.detach().mean(),
-                approx_kl=((ratio.detach() - 1) - log_ratio.detach()).mean(),
-                clip_fraction=((ratio.detach() - 1).abs() > settings.clip).float().mean(),
-            )
-            if kick_lambda > 0:
-                kl = ppo.gaussian_kl(
-                    rollout.teacher_mean[:, rows], rollout.teacher_log_std, means, policy.log_std
-                ).mean()
-                loss = loss + kick_lambda * kl
-                terms["kl_teacher"] = kl.detach()
-            exact = loss.new_zeros(())
-            for i, name, coef, scale, table, labels in auxiliaries:
-                group = table[rollout.speed_group[:, rows].long()]
-                term = ppo.occlusion_speed_term(
-                    mode[..., i], labels[:, rows], group, ppo.speed_group_counts(group), scale
+            # Each auxiliary has its own eligible groups. Count over all
+            # minibatch rows so a group absent from a part keeps its weight.
+            counts = {
+                name: ppo.speed_group_counts(group[:, rows])
+                for _, name, _, _, group, _ in auxiliaries
+            }
+            terms = {}
+            for part in rows.split(micro_batch):
+                weight = len(part) / len(rows)
+                residual = critic(rollout.features[:, part]) - target[:, part]
+                value = (0.5 * residual.square()).mean()
+                _, entropy, means, activity, mode = ppo._actor_replay(
+                    policy, rollout, part, speed_readout=False
                 )
-                exact = exact + coef * term
-                terms[name] = term.detach()
-            (loss + exact).backward()
+                log_ratio = action_log_ratio(means, part)
+                ratio = log_ratio.exp()
+                adv = normalized[:, part]
+                clipped = ratio.clamp(1 - settings.clip, 1 + settings.clip)
+                surrogate = -torch.minimum(ratio * adv, clipped * adv).mean()
+                loss = (
+                    settings.value_coef * value
+                    + surrogate
+                    - settings.entropy_coef * entropy.mean()
+                    + settings.activity_coef * activity.mean()
+                )
+                parts = dict(
+                    value_loss=value.detach(),
+                    policy_loss=surrogate.detach(),
+                    entropy=entropy.detach().mean(),
+                    approx_kl=((ratio.detach() - 1) - log_ratio.detach()).mean(),
+                    clip_fraction=((ratio.detach() - 1).abs() > settings.clip).float().mean(),
+                )
+                if kick_lambda > 0:
+                    kl = ppo.gaussian_kl(
+                        rollout.teacher_mean[:, part],
+                        rollout.teacher_log_std,
+                        means,
+                        policy.log_std,
+                    ).mean()
+                    loss = loss + kick_lambda * kl
+                    parts["kl_teacher"] = kl.detach()
+                # Mean losses are weighted by row count. Group losses already
+                # sum to the minibatch objective, even with a short final part.
+                exact = loss.new_zeros(())
+                for i, name, coef, scale, group, labels in auxiliaries:
+                    term = ppo.occlusion_speed_term(
+                        mode[..., i], labels[:, part], group[:, part], counts[name], scale
+                    )
+                    exact = exact + coef * term
+                    terms[name] = terms.get(name, 0.0) + term.detach()
+                (loss * weight + exact).backward()
+                for name, v in parts.items():
+                    terms[name] = terms.get(name, 0.0) + v * weight
             terms["critic_grad_norm"] = ppo._clip_and_step(critic_optimizer, settings.grad_clip)
             terms["actor_grad_norm"] = ppo._clip_and_step(actor_optimizer, settings.grad_clip)
             if not torch.isfinite(terms["actor_grad_norm"] + terms["critic_grad_norm"]):

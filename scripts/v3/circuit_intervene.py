@@ -22,6 +22,7 @@ from flytrack_v3.deterministic import MatchedInference
 from flytrack_v3.diagnostics import Recorder
 from flytrack_v3.lesions import Perturbation, digest
 from flytrack_v3.narrow import NarrowInference
+from flytrack_v3.world import WORLD_VERSION
 
 from scripts.v3.circuit_audit import REGISTRY
 from scripts.v3.circuit_fit import restore_vectors
@@ -300,6 +301,7 @@ def run(args):
             np.save(f, src, allow_pickle=False)
         descriptions[key]["array"] = {"path": path_src.name, "sha256": file_sha256(path_src)}
     meta = dict(
+        world_version=WORLD_VERSION,
         split="mechanism",
         interventions=descriptions,
         protocol=file_sha256(DEV),

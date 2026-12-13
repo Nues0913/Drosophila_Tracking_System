@@ -17,6 +17,7 @@ from flytrack_v2.model import GRUPolicyV2, load_policy
 from flytrack_v3.circuit import BACKBONES, fingerprint, observations
 from flytrack_v3.deterministic import MatchedInference
 from flytrack_v3.diagnostics import Recorder
+from flytrack_v3.world import WORLD_VERSION
 
 from scripts.v3.circuit_audit import REGISTRY
 from scripts.v3.circuit_intervene import ONSET, RELEASE, evaluate_pairs, replicate
@@ -172,6 +173,7 @@ def run_cell(p, parent, seed, motion, options):
     raw = "".join(json_line(row) for row in rows).encode()
     digest = write_file(out / "episodes.jsonl", lambda f: f.write(raw))
     meta = dict(
+        world_version=WORLD_VERSION,
         study="gru-timing",
         revision=options.revision,
         smoke=options.smoke,

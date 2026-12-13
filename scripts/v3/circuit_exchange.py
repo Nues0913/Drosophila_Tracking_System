@@ -22,6 +22,7 @@ from flytrack_v3.circuit import (
 )
 from flytrack_v3.deterministic import MatchedInference
 from flytrack_v3.diagnostics import Recorder
+from flytrack_v3.world import WORLD_VERSION
 
 from scripts.v3.circuit_audit import REGISTRY
 from scripts.v3.circuit_fit import restore_vectors
@@ -292,6 +293,7 @@ def closed_loop(args, circuits, n, seed, offset, start, restore, vectors, descri
     path = args.out / "episodes.jsonl"
     path.write_text("".join(json_line(r) for r in records))
     meta = dict(
+        world_version=WORLD_VERSION,
         split="mechanism",
         protocol=file_sha256(DEV),
         seed=seed,

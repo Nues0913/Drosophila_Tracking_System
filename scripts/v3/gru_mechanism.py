@@ -22,6 +22,7 @@ from flytrack_v2.model import GRUPolicyV2, load_policy
 from flytrack_v3.circuit import BACKBONES, check_anatomy, fingerprint, observations
 from flytrack_v3.deterministic import MatchedInference
 from flytrack_v3.diagnostics import Recorder
+from flytrack_v3.world import WORLD_VERSION
 
 from scripts.v3.circuit_audit import REGISTRY
 from scripts.v3.circuit_intervene import (
@@ -302,6 +303,7 @@ def run_cell(policies, parents, variant, seed, motion, args):
         raise ValueError("changed weights")
     out = args.out / f"{variant}-{seed}-{motion}"
     meta = dict(
+        world_version=WORLD_VERSION,
         study="gru-mechanism",
         smoke=args.smoke,
         revision=args.revision,

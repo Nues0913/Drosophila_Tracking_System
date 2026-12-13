@@ -8,8 +8,21 @@ import pytest
 import torch
 from flytrack_v2.contracts import SensorContractV2
 from flytrack_v2.interfaces import ActionDistribution
+from flytrack_v2.model import build_policy
 from flytrack_v2.train import ppo
-from flytrack_v3.ppo_likelihood import applied_ratio, check_shares, collect_applied, update_applied
+from flytrack_v2.train.config import read_yaml
+from flytrack_v3.circuit import PLASTIC
+from flytrack_v3.ppo_likelihood import (
+    applied_ratio,
+    applied_spec,
+    check_shares,
+    collect_applied,
+    update_applied,
+    verify_applied_boundary,
+)
+from flytrack_v3.ppo_world import PPOCollector
+
+from scripts.v3 import circuit_ppo
 
 
 def sample(z, previous=None, active=None, center=None, device="cpu"):
@@ -131,33 +144,96 @@ def test_finite_inverse_limits_next_to_zero_and_full_speed():
     assert (current.grad[0, 0] < 0).all() and (current.grad[0, 1] > 0).all()
 
 
+@pytest.mark.parametrize(("previous", "sign"), [(0.2, 1), (0.3, -1)])
+def test_float32_equal_limit_has_one_tail_and_next_interior_value_keeps_density(previous, sign):
+    # The double limits differ from (0.25, +/-1) but round to those values.
+    # Move the previous velocities by one float32 ULP for the interior case.
+    p = torch.tensor([previous, sign * 0.85])
+    adjacent = torch.nextafter(p, p + sign)
+    turn = sign * torch.tensor(2 / 3).atanh().item()
+    row, trace, std, c = sample(
+        [[0, turn], [sign, 2 * sign], [0, turn]], [p.tolist(), p.tolist(), adjacent.tolist()]
+    )
+    assert torch.equal(trace[0][1], torch.tensor([[0.25, sign]] * 3))
+    ratio, _ = applied_ratio(row, trace, std, c)
+    assert ratio.side.tolist() == [[[sign, sign], [sign, sign], [0, 0]]]
+    current = torch.full((1, 3, 2), 0.1, requires_grad=True)
+    score = ratio(current, torch.arange(3))
+    assert score[0, 0] == score[0, 1] and score[0, 1] != score[0, 2]
+    score.sum().backward()
+    assert torch.equal(current.grad[0, 0], current.grad[0, 1])
+
+
 def test_pre_reset_motion_never_becomes_an_initial_action():
-    row, trace, std, c = sample([[1.0, -1.0], [-1.0, 1.0]])
+    z = [[1.0, -1.0], [-1.0, 1.0]]
+    row, trace, std, c = sample(z)
+    reset, fresh, _, _ = sample(z, previous=[[0.0, 0.0]] * 2)
     for key in ("latent", "logp", "features"):
-        setattr(row, key, torch.cat([getattr(row, key)] * 2))
+        setattr(row, key, torch.cat([getattr(row, key), getattr(reset, key)]))
     row.terminated = torch.tensor([[True, False], [False, False]])
     row.truncated = torch.tensor([[False, True], [False, False]])
-    applied_ratio(row, trace * 2, std, c)
-    row.terminated[0, 0] = False
+    applied_ratio(row, trace + fresh, std, c)
+    for flag in (row.terminated, row.truncated):
+        old = flag.clone()
+        flag.zero_()
+        with pytest.raises(ValueError, match="misaligned"):
+            applied_ratio(row, trace + fresh, std, c)
+        flag.copy_(old)
+    row.features = row.features[:1].repeat(2, 1, 1)
     with pytest.raises(ValueError, match="misaligned"):
         applied_ratio(row, trace * 2, std, c)
 
 
-def test_training_trace_is_separate_from_the_unmodified_rollout():
-    row, trace, std, contract = sample([[0.2, 0.5], [-1, 0]] * 2)
-    row.code = torch.ones(1, 4, 298)
+def test_checkpoint_rejects_nonzero_reset_even_if_both_copies_agree():
+    previous = torch.tensor([[0.2, 0.05]] * 4)
+    worlds = [
+        {"state": dict(action=part.clone(), steps=torch.tensor([1]))} for part in previous.chunk(4)
+    ]
+    saved = dict(applied_previous=previous, worlds=worlds)
+    verify_applied_boundary(saved, 4)
+    worlds[-1]["state"]["steps"].zero_()
+    with pytest.raises(ValueError, match="applied-action boundary"):
+        verify_applied_boundary(saved, 4)
+    previous[-1].zero_()
+    worlds[-1]["state"]["action"].zero_()
+    verify_applied_boundary(saved, 4)
+    for bad in (None, previous.double(), previous[:-1], previous * float("nan")):
+        with pytest.raises(ValueError, match="applied-action boundary"):
+            verify_applied_boundary(dict(saved, applied_previous=bad), 4)
+
+
+@pytest.mark.parametrize("enabled", [[1, 1, 0, 0], [0, 0, 1, 1]])
+def test_training_trace_uses_raw_valid_and_never_changes_policy_or_rollout(enabled):
+    raw = torch.tensor([[1, 0, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1], [0, 0, 0, 0]])
+    row, trace, std, contract = sample(
+        [[0.2, 0.5], [-1, 0]] * 2, previous=[[0.0, 0.0]] * 4, active=[True] * 3 + [False]
+    )
+    means, actual, live = trace[0]
+    row.code = torch.zeros(1, 4, 298)
+    row.code[0, :, -4:] = raw * torch.tensor(enabled)
+    row.terminated = torch.tensor([[True, False, False, False]])
+    row.truncated = torch.tensor([[False, True, False, False]])
+    row.last_features = torch.zeros(4, 24)
+    row.last_features[2:, 7:9] = actual[2:] / torch.tensor([contract.v_max, 1.0])
 
     class World:
         def step(self, velocity):
             return SimpleNamespace(final_privileged={"agent_velocity": velocity})
 
     class Collector:
-        policy = SimpleNamespace(log_std=std, contract=contract, readout=torch.nn.Identity())
+        policy = SimpleNamespace(
+            log_std=std,
+            contract=contract,
+            sense=lambda obs, state: (row.code[0], state),
+            forward_code=lambda code, state: SimpleNamespace(dist=SimpleNamespace(mean=means)),
+        )
         worlds = [World() for _ in range(4)]
 
         def collect_ppo(self, steps, *, kickstart):
-            means, actual, _ = trace[0]
-            assert self.policy.readout(means) is means
+            obs = {"valid": raw.clone()}
+            code, _ = self.policy.sense(obs, None)
+            assert self.policy.forward_code(code, None).dist.mean is means
+            obs["valid"].fill_(1)
             for world, v in zip(self.worlds, actual.split(1), strict=True):
                 world.step(v)
             assert steps == 1 and kickstart
@@ -166,19 +242,92 @@ def test_training_trace_is_separate_from_the_unmodified_rollout():
     original = {k: t.detach().clone() for k, t in vars(row).items()}
     collector = Collector()
     new, metrics, ratio = collect_applied(collector, 1, kickstart=True)
+    assert torch.equal(ratio.active[0], live)
+    assert metrics["disabled_share"] == 0.25
+    assert not collector.applied_previous[:2].count_nonzero()
+    assert torch.equal(collector.applied_previous[2:], actual[2:])
+    # The next first step must retain the third row's motion.
+    with pytest.raises(ValueError, match="rollout boundary"):
+        collect_applied(collector, 1, kickstart=True)
+    collector.applied_previous.zero_()
+    row.last_features[0, 7] = 0.1
+    with pytest.raises(ValueError, match="rollout boundary"):
+        collect_applied(collector, 1, kickstart=True)
+    row.last_features[0, 7] = 0
     with pytest.raises(AssertionError):
         collect_applied(collector, 1, kickstart=False)
-    assert collector.worlds is Collector.worlds and not collector.policy.readout._forward_hooks
+    assert collector.worlds is Collector.worlds and collector.policy is Collector.policy
     assert new is row and metrics["reward_per_step"] == 1.2
     assert set(vars(new)) == set(original)
     assert all(torch.equal(getattr(new, k), v) for k, v in original.items())
     assert ratio(torch.zeros((1, 2, 2)), torch.tensor([0, 3])).eq(0).all()
     check_shares(metrics, True)
-    for extra in (dict(both_limited_share=0.5), dict(disabled_share=0.2)):
+    for extra in (dict(both_limited_share=1.0), dict(disabled_share=1.0)):
         with pytest.raises(ValueError):
             check_shares(dict(metrics, **extra), True)
     with pytest.raises(ValueError):
         check_shares(metrics, False)
+
+
+@pytest.mark.slow
+def test_real_collector_across_critic_warmup_actor_steps_and_rest_refresh(monkeypatch):
+    """Fresh VO2 and four CPU worlds, no saved model or prior training state."""
+    recipe = read_yaml(circuit_ppo.RECIPE)["stage1"]
+    config = {k.removeprefix("model."): v for k, v in recipe.items() if k.startswith("model.")}
+    policy = build_policy("VO2", config).eval().requires_grad_(False)
+    teacher = build_policy("VO2", config).eval().requires_grad_(False)
+    cfg = circuit_ppo.parameters(20, 48, epochs=1, minibatches=1)
+    cfg.update(envs_per_instance=1, rows=4, rollout_steps=2, micro_batch=2)
+    cfg["applied_ratio"] = applied_spec()
+    collector = PPOCollector(policy, teacher, cfg, 1234, torch.device("cpu"))
+    # Force one reset within the first rollout and another at its boundary.
+    resets = torch.tensor([[2], [1], [0], [0]])
+    collector._set_first_resets(resets, torch.zeros_like(resets, dtype=torch.bool), 0)
+    trainable = [p.requires_grad_() for k, p in policy.named_parameters() if k in PLASTIC]
+    learner = SimpleNamespace(
+        p=policy,
+        optimizer=torch.optim.Adam(trainable, lr=cfg["actor_lr"]),
+        cfg=SimpleNamespace(lr=cfg["actor_lr"]),
+        project=policy.project_plastic_,
+    )
+    circuit_ppo.restrict(learner)
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(21)
+        critic = ppo.Critic(24, [4])
+    critic_optimizer = torch.optim.Adam(critic.parameters())
+    generator = torch.Generator().manual_seed(22)
+    observed = []
+
+    def counted(*args, **kwargs):
+        widths = []
+        with policy.readout.register_forward_hook(lambda m, x, y: widths.append(len(y))):
+            rollout, metrics, ratio = collect_applied(*args, **kwargs)
+        assert ratio.old.shape == (2, 4, 2)
+        assert collector.policy is policy and not hasattr(policy, "applied_previous")
+        observed.append(widths)
+        return rollout, metrics, ratio
+
+    monkeypatch.setattr(circuit_ppo, "collect_applied", counted)
+    for u in range(18, 23):
+        row, rollout = circuit_ppo.learn(
+            learner, critic, critic_optimizer, collector, generator, cfg, u
+        )
+        assert row["update"] == u + 1
+        assert circuit_ppo.step_count(learner.optimizer) == max(0, u - 19)
+        assert circuit_ppo.step_count(critic_optimizer) == u - 17
+        if u == 18:
+            assert rollout.truncated[0, 1] and rollout.truncated[-1, 0]
+            assert not collector.applied_previous[0].any()
+            assert collector.applied_previous[1:].any()
+        if u == 19:
+            saved = collector.checkpoint()
+            verify_applied_boundary(saved, 4)
+            collector.restore(saved)
+            assert torch.equal(collector.applied_previous, saved["applied_previous"])
+    # Update 21 is the first actor step, so collection 22 refreshes the cache.
+    assert observed[:3] == [[4, 4]] * 3
+    assert observed[3:] == [[1] * 20 + [4, 4]] * 2
+    assert all(p.grad is None for p in teacher.parameters())
 
 
 def test_ppo_step_groups_identical_physical_actions_only_when_enabled(monkeypatch):
@@ -235,11 +384,15 @@ def test_ppo_step_groups_identical_physical_actions_only_when_enabled(monkeypatc
     assert not torch.equal(step(a, False), step(b, False))
 
 
-def test_unlimited_interior_matches_original_ppo_with_all_auxiliaries(monkeypatch):
-    """All draws are inside the physical interval. Train on identical shuffled rows."""
-    data, trace, std, contract = sample([[-0.14 + i * 0.04, (-1) ** i * 0.04] for i in range(8)])
+@pytest.mark.parametrize("limited", [False, True])
+def test_microbatches_preserve_steps_gradients_and_minibatch_group_means(monkeypatch, limited):
+    """Compare equal and ragged parts, including rare and excluded teacher groups."""
+    draws = [[-0.14 + i * 0.04, (-1) ** i * 0.04] for i in range(8)]
+    if limited:
+        draws[0], draws[3], draws[6] = [-1, 0], [0, -2], [3, 2]
+    data, trace, std, contract = sample(draws)
     ratio, stats = applied_ratio(data, trace, std, contract)
-    assert stats["either_limited_share"] == 0
+    assert stats["either_limited_share"] == (3 / 8 if limited else 0)
     batch = ppo.Rollout(
         code=torch.zeros(1, 8, 298),
         latent=data.latent,
@@ -261,6 +414,7 @@ def test_unlimited_interior_matches_original_ppo_with_all_auxiliaries(monkeypatc
 
     def replay(policy, sample, rows, *, speed_readout):
         assert not speed_readout
+        policy.parts.append(rows.clone())
         mean = policy.mean.expand(1, len(rows), 2)
         dist = ActionDistribution(mean, policy.log_std, 0.5, 1.5)
         lp = dist.log_prob(sample.latent[:, rows])
@@ -268,32 +422,47 @@ def test_unlimited_interior_matches_original_ppo_with_all_auxiliaries(monkeypatc
 
     monkeypatch.setattr(ppo, "_actor_replay", replay)
 
-    def train(applied):
+    def train(applied, micro_batch):
         mean = torch.nn.Parameter(torch.zeros(2))
-        policy = SimpleNamespace(mean=mean, log_std=std)
+        policy = SimpleNamespace(mean=mean, log_std=std, parts=[])
         critic = ppo.Critic(24, [2])
         for p in critic.parameters():
             torch.nn.init.constant_(p, 0.03)
+        actor_opt = torch.optim.SGD([mean], lr=0.01)
+        critic_opt = torch.optim.SGD(critic.parameters(), lr=0.01)
+        gradients = []
+
+        def record_step(optimizer, args, kwargs):
+            gradients.append([p.grad.clone() for p in optimizer.param_groups[0]["params"]])
+
+        actor_opt.register_step_pre_hook(record_step)
+        critic_opt.register_step_pre_hook(record_step)
         update = update_applied if applied else ppo.ppo_update
         metrics = update(
             policy,
             critic,
-            torch.optim.SGD([mean], lr=0.01),
-            torch.optim.SGD(critic.parameters(), lr=0.01),
+            actor_opt,
+            critic_opt,
             batch,
-            ppo.PPOSettings(epochs=4, minibatches=2),
+            ppo.PPOSettings(epochs=4, minibatches=2, grad_clip=0.2),
             actor_on=True,
             kick_lambda=0.4,
             generator=torch.Generator().manual_seed(125),
-            micro_batch=4,
+            micro_batch=micro_batch,
             speed_coef=0.02,
             turn_coef=0.2,
+            speed_groups=("strong", "lost", "catchup"),
+            turn_groups=("strong", "weak"),
             speed_trains_readout=False,
             **({"action_log_ratio": ratio} if applied else {}),
         )
-        return mean.detach(), critic.state_dict(), metrics
+        assert len(gradients) == 2 * 4 * 2
+        assert max(map(len, policy.parts)) == micro_batch
+        return mean.detach(), critic.state_dict(), metrics, gradients, torch.cat(policy.parts)
 
-    raw = train(False)
-    applied = train(True)
+    applied = train(True, 4)
     assert {"speed_loss", "turn_loss", "kl_teacher"} <= set(applied[2])
-    torch.testing.assert_close(applied, raw, atol=2e-6, rtol=2e-6)
+    if not limited:
+        torch.testing.assert_close(applied, train(False, 4), atol=2e-6, rtol=2e-6)
+    for width in (1, 2, 3):
+        torch.testing.assert_close(applied, train(True, width), atol=2e-6, rtol=2e-6)

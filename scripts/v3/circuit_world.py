@@ -13,6 +13,7 @@ from flytrack_v2.eval.runner import json_line, run_episodes, to_records
 from flytrack_v2.world.wind import WindConfig
 from flytrack_v3.circuit import PLASTIC, SPEED, STEER, changes, fingerprint, frozen_fingerprint
 from flytrack_v3.diagnostics import DiagnosticWorld, Recorder
+from flytrack_v3.world import WORLD_VERSION
 
 from scripts.v2.evaluate_v2 import scenario_configs
 from scripts.v3.circuit_io import ROOT, write_new
@@ -203,6 +204,7 @@ def evaluate(
     record_file = out / "episodes.jsonl"
     record_file.write_text("".join(json_line(r) for r in records))
     meta = dict(
+        world_version=WORLD_VERSION,
         split=split,
         world=world,
         motion=motion,

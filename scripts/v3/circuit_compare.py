@@ -160,15 +160,25 @@ def range_pairing(before, after):
     outcomes = ("success", "contact", "too_far", "other_miss")
     n = len(before)
     transitions = Counter()
+    detailed = Counter()
     a, b = Counter(), Counter()
     common = 0
     left_steps, right_steps = Counter(), Counter()
+
+    def outcome(row, label):
+        if label != "contact":
+            return label
+        if row.get("contact") not in ("target", "wall", "both"):
+            raise ValueError("unclassified contact")
+        return row["contact"]
+
     for key, old in before.items():
         left, x = range_outcome(old)
         right, y = range_outcome(after[key])
         a[left] += 1
         b[right] += 1
         transitions[left + "->" + right] += 1
+        detailed[outcome(old, left) + "->" + outcome(after[key], right)] += 1
         if x is not None and y is not None:
             common += 1
             for total, (far, angle) in ((left_steps, x), (right_steps, y)):
@@ -193,6 +203,7 @@ def range_pairing(before, after):
         after=final,
         change_pp={k: 100 * (final[k] - first[k]) / n for k in first},
         transitions=dict(sorted(transitions.items())),
+        outcome_transitions=dict(sorted(detailed.items())),
         joint_survivors=dict(
             n=common,
             steps=common * 1200,
@@ -356,10 +367,61 @@ def development_targets(report):
     )
 
 
+def offset_sensitivity(primary, repeat):
+    """Report reversals on the same two actors, without pooling offsets or testing them."""
+    if (
+        primary["split"] != "development"
+        or repeat["split"] != "development"
+        or set(primary["worlds"]) != {"wind", "v1compat"}
+        or set(repeat["worlds"]) != {"wind"}
+        or repeat.get("scope") != "wind replication only"
+        or any(
+            primary[k]["offset"] != 1000 or dict(primary[k], offset=25000) != repeat[k]
+            for k in ("before", "after")
+        )
+    ):
+        raise ValueError("need the same actors in both wind blocks")
+    a, b = (r["worlds"]["wind"] for r in (primary, repeat))
+    motions = {"wander", "curved"}
+    if set(a["motions"]) != motions or set(b["motions"]) != motions:
+        raise ValueError("need both motions")
+    wind_pair({("wind", m) for m in motions}, repeat["before"], repeat["after"])
+
+    def differences(first, second, n):
+        if first["n"] != n or second["n"] != n:
+            raise ValueError("incomplete wind block")
+
+        def change(row):
+            counts = row["range"]
+            contacts = row["contact_counts"]
+            return {
+                k: source["after"][k] - source["before"][k]
+                for source in (counts, contacts)
+                for k in source["before"]
+            }
+
+        x, y = change(first), change(second)
+        return dict(
+            n_per_block=n,
+            delta_1000=x,
+            delta_25000=y,
+            reversed=[k for k in ("success", "contact") if x[k] * y[k] < 0],
+        )
+
+    return {
+        m: {case: differences(left[case], right[case], n) for case in CONDITIONS}
+        for m, left, right, n in (
+            ("pooled_motions", a["paired"], b["paired"], 128),
+            *((m, a["motions"][m], b["motions"][m], 64) for m in sorted(motions)),
+        )
+    }
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("before", "after"):
         parser.add_argument("--" + key, nargs="+", type=Path, required=True)
+        parser.add_argument("--repeat-" + key, nargs="+", type=Path)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--development-targets", action="store_true")
     parser.add_argument(
@@ -369,14 +431,22 @@ if __name__ == "__main__":
         "--wind-replication", action="store_true", help="separate paired wind audit at offset 25000"
     )
     args = parser.parse_args()
+    if (args.repeat_before or args.repeat_after) and (
+        not args.repeat_before or not args.repeat_after or args.wind_replication
+    ):
+        parser.error("provide both repeat grids alongside the full development pair")
     report = compare(
         args.before,
         args.after,
-        range_audit=args.range_audit,
+        range_audit=args.range_audit or bool(args.repeat_before),
         wind_replication=args.wind_replication,
     )
     if args.development_targets:
         report["development_targets"] = development_targets(report)
+    if args.repeat_before:
+        repeat = compare(args.repeat_before, args.repeat_after, wind_replication=True)
+        report["offset_sensitivity"] = offset_sensitivity(report, repeat)
+        report["wind_replication"] = repeat
     print(write_new(args.out, report))
     for w, result in report["worlds"].items():
         for c, v in result["paired"].items():

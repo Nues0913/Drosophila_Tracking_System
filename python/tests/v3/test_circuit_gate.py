@@ -9,6 +9,7 @@ from scripts.v3 import circuit_gate as module
 from scripts.v3.circuit_compare import (
     CONDITIONS,
     development_targets,
+    offset_sensitivity,
     paired,
     range_outcome,
     range_pairing,
@@ -86,7 +87,7 @@ def full_episode(tracked, near):
 
 
 def test_range_failure_is_exclusive_and_keeps_the_planned_denominator():
-    hit = dict(steps=275, collision=True, success=False)
+    hit = dict(steps=275, collision=True, success=False, contact="target")
     limit = full_episode(960, 960)
     angle = full_episode(959, 960)
     far = full_episode(800, 959)
@@ -100,6 +101,8 @@ def test_range_failure_is_exclusive_and_keeps_the_planned_denominator():
     assert data["n"] == 4
     assert data["before"]["contact"] == 2 and data["after"]["contact"] == 1
     assert data["transitions"]["contact->too_far"] == 1
+    assert data["outcome_transitions"]["target->too_far"] == 1
+    assert sum(data["outcome_transitions"].values()) == data["n"]
     assert data["change_pp"]["too_far"] == 50
     assert data["change_pp"]["contact_or_too_far"] == 25
     joint = data["joint_survivors"]
@@ -110,6 +113,8 @@ def test_range_failure_is_exclusive_and_keeps_the_planned_denominator():
     assert empty == dict(n=0, steps=0, before=None, after=None)
     with pytest.raises(ValueError, match="unpaired"):
         range_pairing({1: hit}, {2: limit})
+    with pytest.raises(ValueError, match="unclassified"):
+        range_pairing({1: limit}, {1: dict(hit, contact="none")})
 
 
 def test_range_steps_must_match_measured_discrete_trajectory():
@@ -174,7 +179,69 @@ def test_range_comparison_reports_each_contact_type_and_far_failures():
     assert report["contact_counts"]["before"] == dict(target=1, wall=1, both=1)
     assert report["contact_counts"]["after"] == dict(target=2, wall=0, both=0)
     assert report["range"]["after"]["too_far"] == 2
+    assert report["range"]["outcome_transitions"] == {
+        "target->target": 1,
+        "wall->target": 1,
+        "both->too_far": 1,
+        "too_far->too_far": 1,
+    }
     assert "contact_counts" not in paired(a, b)
+
+
+def test_wind_reversals_use_paired_counts_per_motion_and_identical_actors():
+    def episode(i, outcome):
+        contact = outcome if outcome in ("target", "wall", "both") else "none"
+        return dict(
+            full_episode(965 if outcome == "success" else 950, 965),
+            world="wind",
+            motion="wander" if i < 64 else "curved",
+            scenario="occlusion",
+            episode_seed=i,
+            contact=contact,
+            collision=contact != "none",
+        )
+
+    def grid(repeat):
+        r = result()
+        r["before"]["offset"] = 25000 if repeat else 1000
+        r["after"] = dict(r["before"], variant="VO3", dynamics="end")
+        if repeat:
+            r["scope"] = "wind replication only"
+            del r["worlds"]["v1compat"]
+        a = [episode(i, "success" if i % 2 else "target") for i in range(128)]
+        b = a.copy()
+        if repeat:
+            b[1] = episode(1, "wall")
+        else:
+            b[0] = episode(0, "success")
+        b[64] = episode(64, "other_miss")
+
+        def cells(lo, hi):
+            change = paired(a[lo:hi], b[lo:hi], range_audit=True)
+            return dict.fromkeys(CONDITIONS, change)
+
+        r["worlds"]["wind"].update(
+            paired=cells(0, 128), motions=dict(wander=cells(0, 64), curved=cells(64, 128))
+        )
+        return r
+
+    first, repeat = grid(False), grid(True)
+    out = offset_sensitivity(first, repeat)
+    assert out["wander"]["occlusion"]["reversed"] == ["success", "contact"]
+    assert out["curved"]["occlusion"]["reversed"] == []
+    pooled = out["pooled_motions"]["occlusion"]
+    assert pooled["reversed"] == ["success"]
+    assert pooled["delta_1000"]["contact"] == -2
+    assert pooled["delta_25000"]["contact"] == 0
+    assert pooled["delta_25000"]["wall"] == 1
+    for key in ("before", "after"):
+        for edit in (dict(dynamics="other"), dict(seed=2), dict(offset=17000)):
+            bad = {**repeat, key: dict(repeat[key], **edit)}
+            with pytest.raises(ValueError, match="same actors"):
+                offset_sensitivity(first, bad)
+    repeat["worlds"]["wind"]["motions"]["curved"]["noise"]["n"] = 63
+    with pytest.raises(ValueError, match="incomplete"):
+        offset_sensitivity(first, repeat)
 
 
 def test_development_counts_do_not_conflate_survival_and_tracking():

@@ -72,7 +72,7 @@ def test_joint_development_uses_both_weights_and_cannot_be_a_primary_model():
     assert evaluation_identity(circuit)["variant"] == "VO2"
     apply_arm(p, SPEED_GROUP, old, new, "three")
     ordinary = evaluation_identity(circuit)
-    assert ordinary["variant"] == "VO3"
+    assert ordinary["variant"] == "VO2-development"
     apply_arm(p, SPEED_GROUP, old, new, "joint")
     card = dict(
         identity=dict(

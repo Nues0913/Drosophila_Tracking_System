@@ -7,7 +7,28 @@ the same location. The kernels never participate in weight optimization.
 from __future__ import annotations
 
 import torch
+import torch.nn.functional as F
 from torch.overrides import TorchFunctionMode
+
+# Keep the full reduction tile and launch geometry identical, including single-column
+# rest evolution. A different column width can otherwise change how tl.sum splits lanes.
+BLOCK_E = 16
+BLOCK_B = 16
+NUM_WARPS = 4
+
+
+def disable_tf32():
+    """Require IEEE float32 products in the actor's dense paths."""
+    torch.backends.cuda.matmul.allow_tf32 = False
+    torch.backends.cudnn.allow_tf32 = False
+
+
+def _padded_rates(rates, rows):
+    # Use the same aligned stride class for every width, including width=1.
+    padding = -rates.size(1) % BLOCK_B
+    if max(rows, rates.size(0)) * (rates.size(1) + padding) >= 2**31:
+        raise ValueError("padded CSR matrix product exceeds int32 addressing")
+    return F.pad(rates, (0, padding)).contiguous() if padding else rates.contiguous()
 
 
 def multiply(matrix, rates):
@@ -20,34 +41,30 @@ def multiply(matrix, rates):
         or matrix.size(1) != rates.size(0)
         or 0 in matrix.shape
         or 0 in rates.shape
-        or rates.numel() >= 2**31
-        or matrix.size(0) * rates.size(1) >= 2**31
         or matrix.device != rates.device
         or not rates.is_cuda
         or matrix.dtype != torch.float32
         or rates.dtype != torch.float32
     ):
         raise ValueError("expected CUDA float32 CSR inference inputs")
-    x = rates.contiguous()
+    x = _padded_rates(rates, matrix.size(0))
     n, width = matrix.size(0), x.size(1)
     y = x.new_empty(n, width)
-    b = min(64, 1 << (width - 1).bit_length())
-    edges = 32 if b <= 8 else 16
     from ._csr_kernel import reduce_rows as launch
 
     with torch.cuda.device(rates.device):
-        launch[(n, (width + b - 1) // b)](
+        launch[(n, width // BLOCK_B)](
             matrix.crow_indices().contiguous(),
             matrix.col_indices().contiguous(),
             matrix.values().contiguous(),
             x,
             y,
             width,
-            edges,
-            b,
-            num_warps=1 if b <= 8 else 4,
+            BLOCK_E,
+            BLOCK_B,
+            num_warps=NUM_WARPS,
         )
-    return y
+    return y[:, : rates.size(1)].contiguous()
 
 
 class MatchedInference(TorchFunctionMode):

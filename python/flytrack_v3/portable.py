@@ -12,6 +12,7 @@ from torch import nn
 from flytrack_v3.world import WORLD_VERSION
 
 from .circuit import (
+    FROZEN_VERSION,
     PLASTIC,
     PRIMARY,
     SPEED,
@@ -80,6 +81,7 @@ def card_fields(card):
     if (
         not isinstance(card, dict)
         or card.get("spec_version") != "v3"
+        or card.get("frozen_version") != FROZEN_VERSION
         or card.get("world_version") != WORLD_VERSION
         or card.get("schema_version") != SCHEMA
         or card.get("architecture") != ARCHITECTURE
@@ -91,6 +93,7 @@ def card_fields(card):
         != {
             "spec_version",
             "world_version",
+            "frozen_version",
             "schema_version",
             "architecture",
             "parameters",

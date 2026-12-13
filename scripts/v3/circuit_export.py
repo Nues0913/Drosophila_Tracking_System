@@ -19,6 +19,7 @@ from flytrack_v3.circuit import (
     frozen_fingerprint,
     load_circuit,
 )
+from flytrack_v3.deterministic import disable_tf32
 from flytrack_v3.narrow import NarrowInference
 from flytrack_v3.portable import (
     ARCHITECTURE,
@@ -30,7 +31,9 @@ from flytrack_v3.portable import (
 )
 
 from scripts.v3.circuit_audit import REGISTRY, audit, identical, stimulus
+from scripts.v3.circuit_factor import checkpoint
 from scripts.v3.circuit_fit import restore_vectors
+from scripts.v3.circuit_gate import verify_qualification
 from scripts.v3.circuit_io import write_new
 from scripts.v3.circuit_stability import quiet
 
@@ -40,8 +43,15 @@ def completed(record):
     identity = record["identity"]
     if not record["audit"].get("neutral", {}).get("eligible"):
         raise ValueError("missing signed 64-second resting-state evidence")
-    if "algorithm" in identity and (
-        identity["algorithm"] != "circuit-recurrent-ppo"
+    if (
+        identity.get("algorithm") != "circuit-recurrent-ppo"
+        or record.get("step") != 306
+        or record.get("env_steps") != 256 * 4 * 32 * 306
+        or identity["config"].get("total_env_steps") != record["env_steps"]
+        or record["audit"]["neutral"].get("dynamics") != record["dynamics"]
+        or record["audit"]["neutral"].get("frozen") != identity.get("frozen")
+        or not record["audit"]["neutral"].get("finite_64s")
+        or not record["audit"].get("signed_graph_unchanged")
         or record["step"] != identity["config"]["updates"]
         or record.get("actor_steps", 0) < 1
         or record["dynamics"] == identity["original"]
@@ -51,6 +61,15 @@ def completed(record):
         or record["replay"]["restoration_error"] != 0
     ):
         raise ValueError("incomplete or unverified PPO actor")
+    verify_qualification(identity)
+
+
+def verify_endpoint(folder, record):
+    """Verify both artifacts before assigning a completed PPO identity."""
+    from scripts.v3.circuit_ppo import verify_checkpoint
+
+    completed(record)
+    verify_checkpoint(checkpoint(folder, record), record, record["identity"])
 
 
 @torch.no_grad()
@@ -76,6 +95,7 @@ def compare_export(circuit, runtime):
 
 
 def exported(root, circuit, record, models, weights):
+    completed(record)
     p = circuit.policy
     seed, parent = p.config.init_seed, p.variant
     src = Path(models) / parent / f"seed_{seed}" / "stage2/final"
@@ -90,6 +110,7 @@ def exported(root, circuit, record, models, weights):
         spec_version="v3",
         schema_version=SCHEMA,
         world_version=record["identity"]["world_version"],
+        frozen_version=record["identity"]["frozen_version"],
         architecture=ARCHITECTURE,
         variant=parent[:-1] + "3",
         turn=STEER,
@@ -116,6 +137,7 @@ def exported(root, circuit, record, models, weights):
 
 @torch.no_grad()
 def export(args):
+    disable_tf32()
     torch.set_num_threads(1)
     if args.out.exists() or args.report.exists():
         raise FileExistsError("use a fresh directory and report")
@@ -123,7 +145,7 @@ def export(args):
     with NarrowInference(args.narrow) if args.narrow else nullcontext():
         c = load_circuit(args.models, REGISTRY, args.parent, args.seed)
         info = restore_vectors(c, args.vectors)
-        completed(info)
+        verify_endpoint(args.vectors, info)
         reference = audit(c)
         rest = quiet(c)
         if not rest["eligible"]:

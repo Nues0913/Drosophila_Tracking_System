@@ -9,7 +9,9 @@ from contextlib import nullcontext
 from pathlib import Path
 
 import torch
+from flytrack_core.contracts import file_sha256
 from flytrack_v3.circuit import PRIMARY, STRUCTURAL, CircuitActor, load_circuit
+from flytrack_v3.deterministic import disable_tf32
 from flytrack_v3.narrow import NarrowInference
 from flytrack_v3.ordered import OrderedInference
 from flytrack_v3.plasticity import Fit
@@ -66,6 +68,7 @@ def arguments():
 
 def main():
     args = arguments()
+    disable_tf32()
     if len(args.revision) != 40 or set(args.revision) - set("0123456789abcdef"):
         raise ValueError("use the full snapshot SHA")
     if args.device != "cpu" and args.narrow:
@@ -81,8 +84,7 @@ def main():
             args.device,
             structural_control=args.parent in STRUCTURAL,
         )
-        if getattr(args, "vectors", None):
-            restore_vectors(c, args.vectors)
+        record = restore_vectors(c, args.vectors) if getattr(args, "vectors", None) else None
         if args.phase == "audit":
             if args.ordered and args.narrow:
                 raise ValueError("choose only one CSR implementation")
@@ -135,6 +137,9 @@ def main():
                 args.offset,
                 args.revision,
                 trace=args.trace,
+                record=record,
+                weights=args.vectors,
+                backend=("narrow-" + file_sha256(args.narrow)) if args.narrow else "torch",
             )
     print("FINISHED", args.phase, flush=True)
 

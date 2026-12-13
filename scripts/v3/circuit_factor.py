@@ -14,6 +14,7 @@ from pathlib import Path
 import torch
 from flytrack_core.contracts import file_sha256
 from flytrack_v3.circuit import (
+    FROZEN_VERSION,
     PLASTIC,
     changes,
     check_anatomy,
@@ -22,6 +23,7 @@ from flytrack_v3.circuit import (
     install,
     load_circuit,
 )
+from flytrack_v3.deterministic import disable_tf32
 from flytrack_v3.ordered import OrderedInference
 from flytrack_v3.plasticity import Fit, Plasticity
 from flytrack_v3.stability import quiet
@@ -198,6 +200,7 @@ def load_study(circuit, folder):
     name = info["extra"]
     if (
         info.get("world_version") != WORLD_VERSION
+        or info.get("frozen_version") != FROZEN_VERSION
         or info["study"] != STUDY
         or info["protocol"] != file_sha256(DEV)
         or info["seed"] != p.config.init_seed
@@ -263,6 +266,7 @@ def setup(circuit, args):
     data = {k: x[use] for k, x in data.items()}
     identity = dict(
         world_version=WORLD_VERSION,
+        frozen_version=FROZEN_VERSION,
         study=STUDY,
         revision=args.revision,
         protocol=file_sha256(DEV),
@@ -288,6 +292,7 @@ def setup(circuit, args):
 
 
 def train(args):
+    disable_tf32()
     torch.set_num_threads(1)
     control = load_circuit(args.models, REGISTRY, "VO2", args.seed, args.device)
     c, learner, original, data, peak, identity, sampler = setup(control, args)

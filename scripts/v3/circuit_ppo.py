@@ -27,6 +27,7 @@ from flytrack_v2.train.ppo import (
     steps_teacher,
 )
 from flytrack_v3.circuit import (
+    FROZEN_VERSION,
     PLASTIC,
     PRIMARY,
     STRUCTURAL,
@@ -35,8 +36,10 @@ from flytrack_v3.circuit import (
     frozen_fingerprint,
     load_circuit,
 )
+from flytrack_v3.deterministic import disable_tf32
 from flytrack_v3.ordered import OrderedInference
 from flytrack_v3.plasticity import Fit, Plasticity
+from flytrack_v3.ppo_diagnostics import checkpoint_kl, replay_subset
 from flytrack_v3.ppo_likelihood import (
     applied_spec,
     check_shares,
@@ -61,7 +64,7 @@ from scripts.v3.circuit_factor import (
     values,
 )
 from scripts.v3.circuit_fit import restore_vectors, rollback
-from scripts.v3.circuit_gate import qualification
+from scripts.v3.circuit_gate import qualified_start, verify_qualification
 from scripts.v3.circuit_io import save_state, write_new
 from scripts.v3.circuit_world import DEV
 
@@ -154,7 +157,7 @@ def restrict(learner):
 
 
 @torch.no_grad()
-def check_replay(p, rollout):
+def check_replay(p, rollout, tags):
     """Replay identical observations while replacing all privileged information.
 
     Use fixed-order sparse reductions for the strict paired comparison.
@@ -180,8 +183,8 @@ def check_replay(p, rollout):
         teacher_mean=None,
         teacher_log_std=None,
     )
-    subset = torch.arange(min(8, rollout.code.shape[1]), device=rollout.code.device)
-    with OrderedInference(8) as mode:
+    subset, coverage = replay_subset(tags, rollout)
+    with OrderedInference(16) as mode:
         base = _actor_replay(p, rollout, subset, speed_readout=False)
         stripped = _actor_replay(p, example, subset, speed_readout=False)
     for item, other in zip(base, stripped, strict=True):
@@ -189,7 +192,11 @@ def check_replay(p, rollout):
     if mode.calls != 2 * p.core.substeps * len(rollout.code):
         raise ValueError("missing recurrent actor replay")
     return dict(
-        steps=len(rollout.code), rows=len(subset), action_error=0.0, privileged_removed=True
+        steps=len(rollout.code),
+        rows=len(subset),
+        action_error=0.0,
+        privileged_removed=True,
+        **coverage,
     )
 
 
@@ -220,6 +227,13 @@ def check_history(history, cfg, step):
     actor = critic = 0
     for u, row in enumerate(history):
         check_shares(row, applied)
+        # A prior --until may have produced an extra checkpoint at any update.
+        if "checkpoint_approx_kl" in row or "checkpoint_kl_samples" in row:
+            if (
+                row.get("checkpoint_approx_kl", -1) < 0
+                or row.get("checkpoint_kl_samples") != cfg["rows"] * cfg["rollout_steps"]
+            ):
+                raise ValueError("inconsistent PPO checkpoint KL")
         if cost_fields.intersection(row) != (cost_fields if shaped else set()):
             raise ValueError("reward history and PPO configuration disagree")
         if shaped and (
@@ -256,6 +270,7 @@ def verify_checkpoint(saved, record, identity):
     names = {*PLASTIC, SPEED_GROUP} if speed else set(PLASTIC)
     if (
         identity.get("world_version") != WORLD_VERSION
+        or identity.get("frozen_version") != FROZEN_VERSION
         or saved["identity"] != identity
         or record["identity"] != identity
         or identity["algorithm"] not in (ALGORITHM, SPEED_STUDY)
@@ -267,6 +282,13 @@ def verify_checkpoint(saved, record, identity):
     ):
         raise ValueError("mismatched PPO provenance")
     cfg = identity["config"]
+    if identity["variant"] in ("VO2", *STRUCTURAL):
+        verify_qualification(identity)
+    if (
+        "checkpoint_approx_kl" not in record["last_update"]
+        or record["last_update"].get("checkpoint_kl_samples") != cfg["rows"] * cfg["rollout_steps"]
+    ):
+        raise ValueError("missing final-policy KL")
     if speed and "applied_ratio" in cfg:
         raise ValueError("action likelihood requires a frozen readout")
     actor, critic = check_history(saved["history"], cfg, step)
@@ -373,7 +395,9 @@ def matched_control(circuit, paths, ordinary):
     return identity, warmup, state
 
 
-def learn(learner, critic, critic_optimizer, collector, gen, cfg, u):
+def learn(
+    learner, critic, critic_optimizer, collector, gen, cfg, u, *, checkpoint_diagnostics=False
+):
     plan = schedule(u, cfg)
     for group in learner.optimizer.param_groups:
         group["lr"] = plan.actor_lr * group["relative_rate"]
@@ -424,6 +448,11 @@ def learn(learner, critic, critic_optimizer, collector, gen, cfg, u):
         critic_lr=plan.critic_lr,
         **{k: float(v) for k, v in {**collected, **metrics}.items()},
     )
+    if checkpoint_diagnostics:
+        row["checkpoint_approx_kl"] = float(
+            checkpoint_kl(learner.p, rollout, cfg["micro_batch"], ratio)
+        )
+        row["checkpoint_kl_samples"] = rollout.logp.numel()
     if not all(math.isfinite(x) for x in row.values()):
         raise ValueError("nonfinite PPO update")
     learner.step = u + 1
@@ -439,6 +468,8 @@ def check_kl(history, cfg):
 
 def configure_reward(cfg, args):
     """Keep the readout, reward and applied-action experiments disjoint."""
+    if type(args.seed) is not int or args.seed not in range(1, 6):
+        raise ValueError("seed outside registered set")
     applied = getattr(args, "applied_ratio", False)
     if not args.approach_cost and not applied:
         return cfg
@@ -446,7 +477,7 @@ def configure_reward(cfg, args):
         args.speed_control is not None
         or (applied and args.approach_cost)
         or args.parent != "VO2"
-        or args.seed not in (1, 2)
+        or args.seed not in range(1, 6)
         or args.anchor != "vo2"
         or cfg != parameters(256, 306)
         or (args.offset, args.every) != (0, 48)
@@ -505,6 +536,7 @@ def structural_recipe(cfg, args, main):
 
 
 def run(args):
+    disable_tf32()
     structural = args.parent in STRUCTURAL
     if structural != (args.anchor == "structural-parent") or structural != bool(args.match_main):
         raise ValueError("RW2/ER2 require both --anchor structural-parent and --match-main")
@@ -584,10 +616,19 @@ def run(args):
     if args.parent == "VO2" or structural:
         if not args.baseline or not args.candidate:
             raise ValueError("VO2 and structural PPO require paired Stage 1 development archives")
-        evidence = qualification(circuit, source, args.baseline, args.candidate)
+        if not args.prior_rounds or not args.collections:
+            raise ValueError("Stage 1 requires three prior rounds and eight collections")
+        evidence = qualified_start(
+            circuit,
+            source,
+            args.baseline,
+            args.candidate,
+            [*args.prior_rounds, args.start],
+            args.collections,
+        )
         if not evidence["gate"]["eligible"]:
             raise ValueError(f"rejected before PPO: {evidence['gate']}")
-        retention = dict(gate=evidence["gate"], archives=evidence["evidence"]["files"])
+        retention = {k: evidence[k] for k in ("gate", "training", "evidence")}
     stage1_weights = changes(p)
     anchor = anchor_identity(args.anchor, args.parent, circuit.initial_dynamics, source["dynamics"])
     reference = build()
@@ -618,6 +659,7 @@ def run(args):
     labels, weights = target(data, teacher="paper")
     identity = dict(
         world_version=WORLD_VERSION,
+        frozen_version=FROZEN_VERSION,
         study="circuit-development",
         algorithm=ALGORITHM,
         revision=args.revision,
@@ -642,6 +684,8 @@ def run(args):
     )
     if paired:
         identity["matched_main"] = paired
+    if retention is not None:
+        verify_qualification(identity)
     collector = PPOCollector(p, teacher, cfg, seed, device)
     history = []
     elapsed = 0.0
@@ -695,7 +739,16 @@ def run(args):
         start = time.monotonic()
         until = min(budget, (learner.step // args.every + 1) * args.every)
         for u in range(learner.step, until):
-            row, rollout = learn(learner, critic, critic_optimizer, collector, generator, cfg, u)
+            row, rollout = learn(
+                learner,
+                critic,
+                critic_optimizer,
+                collector,
+                generator,
+                cfg,
+                u,
+                checkpoint_diagnostics=u + 1 == until,
+            )
             history.append(row)
             check_kl(history, cfg)
             if (u + 1) % 5 == 0 or u + 1 == until:
@@ -709,7 +762,7 @@ def run(args):
                     flush=True,
                 )
         elapsed += time.monotonic() - start
-        separation = check_replay(p, rollout)
+        separation = check_replay(p, rollout, collector.tags)
         del rollout
         actor, critic_steps = check_history(history, cfg, until)
         if (
@@ -785,13 +838,16 @@ def run(args):
     return card
 
 
-if __name__ == "__main__":
+def arguments(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("models", "out", "start"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--probes", type=Path, nargs="+", required=True)
     parser.add_argument("--baseline", type=Path, nargs="+")
     parser.add_argument("--candidate", type=Path, nargs="+")
+    parser.add_argument("--prior-rounds", type=Path, nargs=3)
+    parser.add_argument("--collections", type=Path, nargs=8)
+    parser.add_argument("--seed", type=int, choices=range(1, 6), default=1)
     parser.add_argument("--resume", type=Path)
     parser.add_argument(
         "--match-main",
@@ -822,7 +878,6 @@ if __name__ == "__main__":
     )
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cuda")
     for name, val in (
-        ("seed", 1),
         ("offset", 0),
         ("envs", 40),
         ("updates", 48),
@@ -839,4 +894,11 @@ if __name__ == "__main__":
         ("max-delta", 0.25),
     ):
         parser.add_argument("--" + name, type=float, default=val)
-    run(parser.parse_args())
+    args = parser.parse_args(argv)
+    if args.parent in ("VO2", *STRUCTURAL) and not (args.prior_rounds and args.collections):
+        parser.error("provide --prior-rounds and --collections for the Stage 1 gate")
+    return args
+
+
+if __name__ == "__main__":
+    run(arguments())

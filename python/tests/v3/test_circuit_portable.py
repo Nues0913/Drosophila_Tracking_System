@@ -4,7 +4,7 @@ import json
 
 import pytest
 from flytrack_core.contracts import file_sha256
-from flytrack_v3.circuit import PLASTIC, SPEED, STEER
+from flytrack_v3.circuit import FROZEN_VERSION, PLASTIC, SPEED, STEER
 from flytrack_v3.portable import (
     ARCHITECTURE,
     SCHEMA,
@@ -27,6 +27,7 @@ def miniature(folder):
         spec_version="v3",
         schema_version=SCHEMA,
         world_version=WORLD_VERSION,
+        frozen_version=FROZEN_VERSION,
         architecture=ARCHITECTURE,
         variant="VO3",
         turn={k: list(ids) for k, ids in STEER.items()},
@@ -60,6 +61,7 @@ def test_only_the_three_vectors_and_named_dns_are_accepted(tmp_path):
         {"parameters": [*PLASTIC, "controller"]},
         {"schema_version": 1},
         {"world_version": "legacy"},
+        {"frozen_version": "legacy"},
         {"readout": "memory"},
         {"variant": "GRU3"},
         {"provenance": {**card["provenance"], "train_seed": True}},

@@ -9,12 +9,91 @@ from collections import Counter
 from pathlib import Path
 
 from flytrack_core.contracts import file_sha256
+from flytrack_v3.circuit import FROZEN_VERSION
+from flytrack_v3.world import WORLD_VERSION
 
 from scripts.v3.circuit_io import write_new
 from scripts.v3.circuit_world import DEV, SPEED_VARIANT, episode_numbers, settings, summary
 
 KEYS = ("world", "motion", "scenario", "episode_seed")
 CONDITIONS = ("normal", "occlusion", "noise", "conflict")
+ENVIRONMENT = ("revision", "device", "torch", "backend", "world_version", "frozen_version")
+PAIR_KEYS = ("seed", "n", "offset", "parent", "parent_variant")
+
+
+def _environment(meta):
+    if (
+        any(not isinstance(meta.get(k), str) or not meta[k].strip() for k in ENVIRONMENT)
+        or meta["world_version"] != WORLD_VERSION
+        or meta["frozen_version"] != FROZEN_VERSION
+        or not isinstance(meta.get("frozen"), str)
+        or not meta["frozen"].strip()
+    ):
+        raise ValueError("missing or incompatible evaluation environment")
+    return tuple(meta[k] for k in ENVIRONMENT)
+
+
+def compatible_pair(first, second):
+    """Require the same execution environment and episode block for both actors."""
+    # The registered speed intervention changes the normally frozen Eq. 10 weights.
+    return (
+        _environment(first) == _environment(second)
+        and all(type(row.get(k)) is int for row in (first, second) for k in ("seed", "n", "offset"))
+        and first["seed"] in range(1, 6)
+        and all(first[k] == second[k] for k in PAIR_KEYS)
+        and (
+            SPEED_VARIANT in (first["variant"], second["variant"])
+            or first["frozen"] == second["frozen"]
+        )
+    )
+
+
+def _count(fraction, n):
+    if type(fraction) not in (float, int) or not 0 <= fraction <= 1 or not math.isfinite(fraction):
+        raise ValueError("invalid episode fraction")
+    raw = fraction * n
+    # The runner serializes float32 ratios. Allow its rounding error in step units.
+    if abs(raw - round(raw)) > 0.0002:
+        raise ValueError("fraction cannot be recovered as an integer step count")
+    return round(raw)
+
+
+def _tracking_counts(row):
+    steps = row.get("steps")
+    if type(steps) is not int or not 1 <= steps <= 1200 or (not row["collision"] and steps != 1200):
+        raise ValueError("invalid episode step count")
+    tracked = _count(row.get("tracking_fraction"), steps)
+    near = _count(row.get("within_distance_fraction"), steps)
+    if tracked > near:
+        raise ValueError("inconsistent tracking and distance counts")
+    return tracked, near
+
+
+def _window_counts(row, tracked, start, stop, dt):
+    # Recorder counts a fixed post-step window and zeroes the tail after a contact.
+    n = row["steps"]
+    live = max(0, min(n, stop) - start)
+    hits = _count(row.get("fixed_window_tracking"), stop - start)
+    if hits > live or not 0 <= tracked - hits <= n - live:
+        raise ValueError("inconsistent fixed window tracking")
+    if "occlusion_tracking_fraction" not in row:
+        return
+    # A collision can end the last physics step just before either boundary.
+    end = row.get("end_s", n * dt)
+    if type(end) not in (float, int) or not (n - 1) * dt < end <= n * dt + 1e-9:
+        raise ValueError("invalid episode end time")
+    last = (start + 1) * dt <= end + 1e-9 < (stop + 1) * dt
+    actual = max(0, min(n - 1, stop) - start) + int(last)
+    fraction = row["occlusion_tracking_fraction"]
+    if actual == 0 and fraction is None:
+        return
+    measured = _count(fraction, actual)
+    if (
+        not actual
+        or not 0 <= tracked - measured <= n - actual
+        or not min(0, actual - live) <= measured - hits <= max(0, actual - live)
+    ):
+        raise ValueError("inconsistent occlusion tracking")
 
 
 def validate(meta, records):
@@ -40,17 +119,21 @@ def validate(meta, records):
         or meta["protocol"] != file_sha256(DEV)
         or key[0] not in cfg["worlds"]
         or key[1] not in cfg["motions"]
+        or any(type(meta.get(k)) is not int for k in ("seed", "offset", "n"))
         or meta["n"] < 1
-        or meta["summary"] != summary(records)
     ):
         raise ValueError("invalid development results")
     ids = episode_numbers(cfg, "development", meta["seed"], meta["offset"], meta["n"])
     expected = {(*key, c, e) for c in CONDITIONS for e in ids}
+    dt = cfg["dt_s"]
+    start, stop = (round(t / dt) - 1 for t in cfg["occlusion_s"])
     for r in records:
         row = tuple(r[k] for k in KEYS)
         if (
             row not in expected
             or r["run_id"] != "development"
+            or type(r["train_seed"]) is not int
+            or type(r["episode_seed"]) is not int
             or r["train_seed"] != meta["seed"]
             or r["commit"] != meta["revision"]
             or r["artifact_sha256"] != meta["dynamics"]
@@ -60,16 +143,19 @@ def validate(meta, records):
             or type(r["success"]) is not bool
             or r["contact"] not in ("target", "wall", "both", "none")
             or r["collision"] != (r["contact"] != "none")
-            or type(r["steps"]) is not int
-            or not 1 <= r["steps"] <= 1200
-            or (not r["collision"] and r["steps"] != 1200)
-            or not 0 <= r["tracking_fraction"] <= 1
-            or r["success"] != (not r["collision"] and r["tracking_fraction"] >= minimum)
+            or any(isinstance(v, float) and not math.isfinite(v) for v in r.values())
         ):
             raise ValueError("overlap, missing seed, or mixed artifacts")
+        tracked, _ = _tracking_counts(r)
+        if r["success"] != (not r["collision"] and tracked / r["steps"] >= minimum):
+            raise ValueError("inconsistent tracking outcome")
+        if r["scenario"] == "occlusion":
+            _window_counts(r, tracked, start, stop, dt)
         expected.remove(row)
     if expected:
         raise ValueError("partial development sample")
+    if meta["summary"] != summary(records):
+        raise ValueError("invalid development summary")
     return key
 
 
@@ -79,29 +165,34 @@ def load_grid(archives):
     items = []
     for name in archives:
         with zipfile.ZipFile(name) as z:
-            members = [p for p in z.namelist() if p.endswith("/manifest.json")]
+            files = Counter(z.namelist())
+            members = [p for p in files if p.endswith("/manifest.json")]
             if not members:
                 raise ValueError("no manifest")
             for member in members:
+                episodes = member.removesuffix("manifest.json") + "episodes.jsonl"
+                if files[member] != 1 or files[episodes] != 1:
+                    raise ValueError("missing or duplicate evaluation files")
                 meta = json.loads(z.read(member))
-                body = z.read(member.removesuffix("manifest.json") + "episodes.jsonl")
+                _environment(meta)
+                body = z.read(episodes)
                 if hashlib.sha256(body).hexdigest() != meta["episodes"]:
                     raise ValueError("invalid episodes digest")
                 rows = [json.loads(line) for line in body.splitlines()]
                 key = validate(meta, rows)
-                identity = {
-                    k: meta[k]
-                    for k in (
-                        "seed",
-                        "n",
-                        "offset",
-                        "dynamics",
-                        "parent",
-                        "parent_variant",
-                        "variant",
-                    )
-                }
-                if meta["variant"] == SPEED_VARIANT:
+                keys = (*PAIR_KEYS, *ENVIRONMENT, "dynamics", "variant", "frozen")
+                identity = {k: meta[k] for k in keys}
+                if meta["variant"] != SPEED_VARIANT:
+                    vectors = meta.get("vectors")
+                    baseline = meta["variant"] == meta["parent_variant"]
+                    if (
+                        "vectors" not in meta
+                        or (baseline and vectors is not None)
+                        or (not baseline and (not isinstance(vectors, str) or not vectors.strip()))
+                    ):
+                        raise ValueError("missing or inconsistent circuit vectors")
+                    identity["vectors"] = vectors
+                else:
                     identity.update(
                         intervention_only=True,
                         study_vectors=meta["study_vectors"],
@@ -119,6 +210,8 @@ def load_grid(archives):
                         revision=meta["revision"],
                     )
                 )
+    if not grid:
+        raise ValueError("empty development grid")
     return grid, meta_identity, items
 
 
@@ -128,25 +221,8 @@ def range_outcome(row):
         if row["success"]:
             raise ValueError("contact cannot be successful")
         return "contact", None
-    if row["steps"] != 1200:
-        raise ValueError("truncated noncontact episode")
-
-    def steps(key):
-        fraction = row.get(key)
-        if (
-            type(fraction) not in (float, int)
-            or not math.isfinite(fraction)
-            or not 0 <= fraction <= 1
-        ):
-            raise ValueError("invalid range audit fraction")
-        raw = fraction * 1200
-        if abs(raw - round(raw)) > 0.0002:
-            raise ValueError("fraction cannot be recovered as an integer step count")
-        return round(raw)
-
-    tracked = steps("tracking_fraction")
-    near = steps("within_distance_fraction")
-    if tracked > near or row["success"] != (tracked >= 960):
+    tracked, near = _tracking_counts(row)
+    if row["success"] != (tracked >= 960):
         raise ValueError("inconsistent tracking and distance counts")
     far = 1200 - near
     outcome = "success" if row["success"] else ("too_far" if far > 240 else "other_miss")
@@ -247,13 +323,12 @@ def wind_pair(cells, first, second):
     """A new episode block cannot replace the original four-cell development gate."""
     if (
         (first["n"], first["offset"]) != (64, 25000)
-        or first["seed"] not in (1, 2)
         or set(cells) != {("wind", "wander"), ("wind", "curved")}
         or first["parent_variant"] != "VO2"
-        or first["variant"] not in ("VO2", "VO3")
-        or second["variant"] != "VO3"
+        or first["variant"] not in ("VO2", "VO2-development", "VO3")
+        or second["variant"] not in ("VO2-development", "VO3")
         or first["dynamics"] == second["dynamics"]
-        or any(first[k] != second[k] for k in ("seed", "n", "offset", "parent", "parent_variant"))
+        or not compatible_pair(first, second)
     ):
         raise ValueError("unregistered wind replication pair")
 
@@ -261,11 +336,7 @@ def wind_pair(cells, first, second):
 def compare(first, second, *, range_audit=False, wind_replication=False):
     a, i, refs = load_grid(first)
     b, j, models = load_grid(second)
-    if (
-        not a
-        or set(a) != set(b)
-        or any(i[k] != j[k] for k in ("seed", "n", "offset", "parent", "parent_variant"))
-    ):
+    if set(a) != set(b) or not compatible_pair(i, j):
         raise ValueError("development grids do not match")
     if wind_replication:
         wind_pair(a, i, j)
@@ -316,10 +387,11 @@ def development_targets(report):
     if (
         report["split"] != "development"
         or set(worlds) != {"wind", "v1compat"}
-        or (old["variant"], new["variant"]) != ("VO2", "VO3")
+        or old["variant"] != "VO2"
+        or new["variant"] not in ("VO2-development", "VO3")
         or any(row["parent_variant"] != "VO2" for row in (old, new))
         or (old["n"], old["offset"]) != (64, 1000)
-        or any(old[k] != new[k] for k in ("parent", "seed", "n", "offset"))
+        or not compatible_pair(old, new)
         or old["dynamics"] == new["dynamics"]
     ):
         raise ValueError("require the complete paired VO2 development grid")
@@ -379,6 +451,7 @@ def offset_sensitivity(primary, repeat):
             primary[k]["offset"] != 1000 or dict(primary[k], offset=25000) != repeat[k]
             for k in ("before", "after")
         )
+        or not compatible_pair(primary["before"], primary["after"])
     ):
         raise ValueError("need the same actors in both wind blocks")
     a, b = (r["worlds"]["wind"] for r in (primary, repeat))

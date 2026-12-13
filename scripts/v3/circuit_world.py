@@ -11,7 +11,16 @@ import yaml
 from flytrack_core.contracts import file_sha256
 from flytrack_v2.eval.runner import json_line, run_episodes, to_records
 from flytrack_v2.world.wind import WindConfig
-from flytrack_v3.circuit import PLASTIC, SPEED, STEER, changes, fingerprint, frozen_fingerprint
+from flytrack_v3.circuit import (
+    FROZEN_VERSION,
+    PLASTIC,
+    SPEED,
+    STEER,
+    changes,
+    fingerprint,
+    frozen_fingerprint,
+)
+from flytrack_v3.deterministic import disable_tf32
 from flytrack_v3.diagnostics import DiagnosticWorld, Recorder
 from flytrack_v3.world import WORLD_VERSION
 
@@ -99,7 +108,7 @@ def summary(records):
     return output
 
 
-def evaluation_identity(circuit, speed_study=None):
+def evaluation_identity(circuit, speed_study=None, *, record=None):
     """A changed readout can never be reported as a three-vector circuit."""
     p = circuit.policy
     core = changes(p)
@@ -108,7 +117,29 @@ def evaluation_identity(circuit, speed_study=None):
     if speed_study is None:
         if frozen != circuit.initial_frozen:
             raise ValueError("non-core change in ordinary circuit evaluation")
-        variant = p.variant if dynamics == circuit.initial_dynamics else p.variant[:-1] + "3"
+        variant = p.variant
+        if record is not None:
+            ident = record["identity"]
+            if (
+                record["dynamics"] != dynamics
+                or ident["frozen"] != frozen
+                or ident["variant"] != p.variant
+                or ident["seed"] != p.config.init_seed
+                or ident["parent"] != circuit.parent_digest
+            ):
+                raise ValueError("evaluation evidence from a different circuit")
+        if dynamics != circuit.initial_dynamics or record is not None:
+            variant = p.variant + "-development"
+            if (
+                record is not None
+                and record.get("step") == 306
+                and record["identity"].get("algorithm") == "circuit-recurrent-ppo"
+                and record["identity"].get("retention") is not None
+            ):
+                from scripts.v3.circuit_export import completed
+
+                completed(record)
+                variant = p.variant[:-1] + "3"
         return dict(variant=variant, dynamics=dynamics)
 
     card = speed_study
@@ -154,7 +185,11 @@ def evaluate(
     split="development",
     trace=False,
     speed_study=None,
+    record=None,
+    weights=None,
+    backend="torch",
 ):
+    disable_tf32()
     if split not in ("development", "mechanism") or len(set(names)) != len(names):
         raise ValueError("use unique development cases")
     if not revision or len(revision) != 40 or set(revision) - set("0123456789abcdef"):
@@ -166,7 +201,13 @@ def evaluate(
         (split, n, offset) != ("development", 64, 1000) or list(names) != cfg["scenarios"]
     ):
         raise ValueError("unregistered speed comparison grid")
-    key = evaluation_identity(c, speed_study)
+    key = evaluation_identity(c, speed_study, record=record)
+    if key["variant"] == p.variant[:-1] + "3":
+        from scripts.v3.circuit_export import verify_endpoint
+
+        if weights is None:
+            raise ValueError("missing completed PPO checkpoint")
+        verify_endpoint(weights, record)
     start = time.monotonic()
     rows = [
         dict(scenario=name, noise_scale=cfg["noise_scale"] if name == "noise" else None)
@@ -179,7 +220,7 @@ def evaluate(
     out = Path(out)
     out.mkdir(parents=True, exist_ok=False)
     result = run_episodes(recorder, actor, seeds, 1200, snapshot_step=160)
-    if key != evaluation_identity(c, speed_study):
+    if key != evaluation_identity(c, speed_study, record=record):
         raise ValueError("circuit changed during evaluation")
     records = to_records(
         result,
@@ -205,6 +246,10 @@ def evaluate(
     record_file.write_text("".join(json_line(r) for r in records))
     meta = dict(
         world_version=WORLD_VERSION,
+        frozen_version=FROZEN_VERSION,
+        backend=backend,
+        frozen=frozen_fingerprint(p),
+        vectors=record["vectors"] if record is not None else None,
         split=split,
         world=world,
         motion=motion,

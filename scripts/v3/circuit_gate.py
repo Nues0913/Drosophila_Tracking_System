@@ -13,11 +13,12 @@ from pathlib import Path
 
 from flytrack_core.contracts import file_sha256
 from flytrack_v3.chemistry import DETECT, WINDOW
-from flytrack_v3.circuit import STRUCTURAL, load_circuit
+from flytrack_v3.circuit import FROZEN_VERSION, STRUCTURAL, load_circuit
 from flytrack_v3.plasticity import Fit
+from flytrack_v3.world import WORLD_VERSION
 
 from scripts.v3.circuit_audit import REGISTRY
-from scripts.v3.circuit_compare import CONDITIONS, compare
+from scripts.v3.circuit_compare import CONDITIONS, compare, compatible_pair
 from scripts.v3.circuit_factor import checkpoint
 from scripts.v3.circuit_fit import restore_vectors
 from scripts.v3.circuit_io import write_new
@@ -45,19 +46,34 @@ def collection_manifest(archive):
 
 def check_rounds(circuit, cards, collections):
     """Check the registered four-round training budget independently of retention."""
+    return _check_schedule(
+        cards,
+        collections,
+        seed=circuit.policy.config.init_seed,
+        variant=circuit.policy.variant,
+        parent=circuit.parent_digest,
+        frozen=circuit.initial_frozen,
+        initial=circuit.initial_dynamics,
+    )
+
+
+def _check_schedule(cards, collections, *, seed, variant, parent, frozen, initial):
     if len(cards) != 4 or len(collections) != 8:
         raise ValueError("need four students and eight collections")
     cfg, _ = settings()
-    seed = circuit.policy.config.init_seed
+    if type(seed) is not int or seed not in cfg["train_seeds"]:
+        raise ValueError("unexpected training seed")
     common = dict(
         protocol=file_sha256(DEV),
-        variant=circuit.policy.variant,
-        parent=circuit.parent_digest,
+        variant=variant,
+        parent=parent,
         seed=seed,
-        frozen=cards[-1]["identity"]["frozen"],
+        frozen=frozen,
         chunk=80,
+        world_version=WORLD_VERSION,
+        frozen_version=FROZEN_VERSION,
     )
-    previous = circuit.initial_dynamics
+    previous = initial
     warm = None
     data, samples, result = [], 0, []
     for i, (lr, demo) in enumerate(SCHEDULE):
@@ -106,7 +122,7 @@ def check_rounds(circuit, cards, collections):
             **common,
             study="circuit-development",
             original=previous,
-            reference=circuit.initial_dynamics,
+            reference=initial,
             warm_start=warm,
             data=data,
             samples=samples,
@@ -124,6 +140,7 @@ def check_rounds(circuit, cards, collections):
         result.append(
             dict(
                 round=i + 1,
+                optimizer_steps=card["step"],
                 offset=offset,
                 demo=demo,
                 lr=lr,
@@ -144,13 +161,106 @@ def training_history(circuit, folders, archives):
         card = restore_vectors(circuit, folder)
         state = checkpoint(folder, card)
         steps = [int(v["step"]) for v in state["optimizer"]["state"].values()]
-        if not steps or any(step != card["step"] for step in steps):
+        param_ids = [p for g in state["optimizer"]["param_groups"] for p in g["params"]]
+        if (
+            len(param_ids) != 3
+            or len(set(param_ids)) != 3
+            or set(param_ids) != set(state["optimizer"]["state"])
+            or any(step != card["step"] for step in steps)
+        ):
             raise ValueError("Stage 1 optimizer steps disagree")
         cards.append(card)
-    proof = check_rounds(circuit, cards, [collection_manifest(f) for f in archives])
+    manifests = [collection_manifest(f) for f in archives]
+    proof = check_rounds(circuit, cards, manifests)
+    proof.update(students=cards, collections=manifests)
     proof["cards"] = [file_sha256(f / "model_card.json") for f in folders]
     proof["archives"] = [file_sha256(f) for f in archives]
     return proof
+
+
+def verify_qualification(identity):
+    """Recheck an embedded Stage 1 receipt, including the four source cards.
+
+    The PPO checkpoint binds this exact receipt. The individual archives and
+    optimiser files are hashed and opened by training_history before PPO.
+    """
+    receipt = identity.get("retention") or {}
+    proof = receipt.get("training") or {}
+    cards = proof.get("students", [])
+    collections = proof.get("collections", [])
+    if len(cards) != 4 or len(collections) != 8:
+        raise ValueError("missing four-round Stage 1 proof")
+    hashes = [
+        hashlib.sha256(
+            (json.dumps(c, sort_keys=True, indent=2, allow_nan=False) + "\n").encode()
+        ).hexdigest()
+        for c in cards
+    ]
+    archives = proof.get("archives", [])
+    if (
+        proof.get("cards") != hashes
+        or len(archives) != 8
+        or len(set(archives)) != 8
+        or not all(len(x) == 64 and not set(x) - set("0123456789abcdef") for x in archives)
+        or not receipt.get("gate", {}).get("eligible")
+        or identity.get("stage1") != hashes[-1]
+        or identity.get("warm_start") != cards[-1]["vectors"]
+        or identity.get("original") != cards[-1]["dynamics"]
+        or identity.get("world_version") != WORLD_VERSION
+        or identity.get("frozen_version") != FROZEN_VERSION
+    ):
+        raise ValueError("unbound or ineligible Stage 1 evidence")
+    expected = _check_schedule(
+        cards,
+        collections,
+        seed=identity["seed"],
+        variant=identity["variant"],
+        parent=identity["parent"],
+        frozen=identity["frozen"],
+        initial=cards[0]["identity"]["original"],
+    )
+    if any(proof.get(k) != v for k, v in expected.items()):
+        raise ValueError("Stage 1 budget mismatch")
+    evidence = receipt.get("evidence", {})
+    if (
+        evidence.get("before", {}).get("dynamics") != cards[0]["identity"]["original"]
+        or evidence.get("after", {}).get("dynamics") != identity["original"]
+        or evidence["after"].get("vectors") != identity["warm_start"]
+        or receipt["gate"] != retention(evidence)
+    ):
+        raise ValueError("unverified Stage 1 retention evidence")
+    for entry in (evidence["before"], evidence["after"]):
+        if (
+            any(
+                entry.get(k) != identity[k]
+                for k in ("world_version", "frozen_version", "parent", "seed", "frozen")
+            )
+            or entry.get("parent_variant") != identity["variant"]
+            or (entry.get("n"), entry.get("offset")) != (64, 1000)
+        ):
+            raise ValueError("Stage 1 comparison does not match the PPO parent")
+    if (
+        evidence["before"]["variant"] != identity["variant"]
+        or evidence["after"]["variant"] != identity["variant"] + "-development"
+        or not compatible_pair(evidence["before"], evidence["after"])
+    ):
+        raise ValueError("mismatched Stage 1 evaluation conditions")
+
+
+def qualified_start(circuit, card, baseline, candidate, folders, archives):
+    """Keep retention diagnostics separate from permission to start PPO."""
+    if not folders or not archives:
+        raise ValueError("Stage 1 requires all prior rounds and collection archives")
+    record = qualification(circuit, card, baseline, candidate)
+    training = training_history(circuit, folders, archives)
+    if (
+        training["rounds"][-1]["dynamics"] != record["dynamics"]
+        or training["rounds"][-1]["vectors"] != record["vectors"]
+        or training["students"][-1] != card
+    ):
+        raise ValueError("retention and training endpoints disagree")
+    record["training"] = training
+    return record
 
 
 def retention(report):
@@ -201,7 +311,12 @@ def qualification(circuit, card, baseline, candidate):
         or first["variant"] != parent
         or first["parent_variant"] != parent
         or final["parent_variant"] != parent
-        or final["variant"] != parent[:-1] + "3"
+        or final["variant"] != parent + "-development"
+        or final.get("vectors") != card["vectors"]
+        or card.get("step") != 96
+        or identity.get("world_version") != WORLD_VERSION
+        or identity.get("frozen_version") != FROZEN_VERSION
+        or any(item.get("frozen") != identity["frozen"] for item in (first, final))
         or (first["n"], first["offset"]) != (64, 1000)
         or first["seed"] != identity["seed"]
         or first["parent"] != circuit.parent_digest
@@ -242,22 +357,25 @@ if __name__ == "__main__":
         parser.add_argument("--" + name, type=Path, nargs="+", required=True)
     for name in ("models", "vectors", "out"):
         parser.add_argument("--" + name, type=Path, required=True)
-    parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--seed", type=int, choices=range(1, 6), default=1)
     parser.add_argument("--parent", choices=("VO2", *STRUCTURAL), default="VO2")
-    parser.add_argument("--prior-rounds", type=Path, nargs=3, help="first three Stage 1 endpoints")
-    parser.add_argument("--collections", type=Path, nargs=8, help="wind, Puff pairs in round order")
+    parser.add_argument(
+        "--prior-rounds", type=Path, nargs=3, required=True, help="first three Stage 1 endpoints"
+    )
+    parser.add_argument(
+        "--collections", type=Path, nargs=8, required=True, help="wind, Puff pairs in round order"
+    )
     args = parser.parse_args()
-    if bool(args.prior_rounds) != bool(args.collections):
-        parser.error("provide both prior rounds and collection archives")
     circuit = load_circuit(
         args.models, REGISTRY, args.parent, args.seed, structural_control=args.parent in STRUCTURAL
     )
     card = restore_vectors(circuit, args.vectors)
-    record = qualification(circuit, card, args.baseline, args.candidate)
-    if args.prior_rounds:
-        record["training"] = training_history(
-            circuit, [*args.prior_rounds, args.vectors], args.collections
-        )
-        if record["training"]["rounds"][-1]["dynamics"] != record["dynamics"]:
-            raise ValueError("retention and training endpoints disagree")
+    record = qualified_start(
+        circuit,
+        card,
+        args.baseline,
+        args.candidate,
+        [*args.prior_rounds, args.vectors],
+        args.collections,
+    )
     print("STAGE1", write_new(args.out, record), record["gate"])

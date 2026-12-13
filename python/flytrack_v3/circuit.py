@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+from dataclasses import asdict, is_dataclass
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import torch
@@ -30,6 +32,7 @@ BACKBONES = "6e1ebb45fac6c9d961d9b49005d4d42bdf3be183b5c87a8b4cc8aae1d2df4b24"
 GRAPH = "f14ae59534f60bf4dafeaafa1c41ef50a8fb8be7a211054864158b43bce391d1"
 ORIGIN = "0ea1939ed362490ae8787e42c0f23dc7cae9e47cc2cbd20509bdf8d2da1ad332"
 PLASTIC = ("core.gain_theta", "core.gain_delta", "core.tau_theta")
+FROZEN_VERSION = "v3-frozen-2"
 STEER = {
     "DNa01": (10442, 10760),
     "DNa02": (523769, 10360),
@@ -122,8 +125,106 @@ def fingerprint(tensors):
     return digest.hexdigest()
 
 
+# Frozen settings used by the actor outside parameter and buffer registration.
+# Deliberately omit device, source directory, backend choice and the derived rest cache.
+_FROZEN_FIELDS = {
+    "": ("variant", "contract", "config", "code_size", "central_state_size", "_non_readout_count"),
+    "encoder": (
+        "layout",
+        "contract",
+        "hill_n",
+        "adaptation_ratio",
+        "shared_adaptation",
+        "adaptation_fraction",
+        "channel_fractions",
+    ),
+    "encoder.frontend": (
+        "source_sha256",
+        "n_nodes",
+        "n_ommatidia",
+        "output_types",
+        "features_per_eye",
+        "substeps",
+    ),
+    "encoder.frontend.frozen": ("visual_bins", "control_dt", "neural_dt", "substeps"),
+    "input_norm": ("layout", "std_floor", "fitted", "n_samples"),
+    "projection": ("layout", "n_nodes", "enable_vision"),
+    "core": ("config", "n_nodes", "neural_dt", "substeps"),
+    "core.csr": ("order", "n_nodes"),
+    "readout": ("steer_types", "speed_types", "steer_body_ids", "speed_body_ids"),
+}
+
+
+def _header(digest, *fields):
+    data = json.dumps(fields, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+    digest.update(len(data).to_bytes(8, "little"))
+    digest.update(data)
+
+
+def _tensor_bytes(digest, tensor):
+    """Preserve sparse index types, explicit zeros, ordering and duplicate COO entries."""
+    x = tensor.detach()
+    _header(digest, str(x.layout), str(x.dtype), tuple(x.shape))
+    if x.layout == torch.strided:
+        # Reading as bytes also handles scalar bool and bfloat16 without NumPy casts.
+        data = x.resolve_conj().resolve_neg().cpu().reshape(-1)
+        if data.stride(0) != 1:  # even contiguous singleton views can have a nonunit stride
+            data = data.clone(memory_format=torch.contiguous_format)
+        digest.update(data.view(torch.uint8).numpy())
+    elif x.layout == torch.sparse_coo:
+        _header(digest, x.is_coalesced())
+        _tensor_bytes(digest, x._indices())
+        _tensor_bytes(digest, x._values())
+    elif x.layout in (torch.sparse_csr, torch.sparse_bsr):
+        _tensor_bytes(digest, x.crow_indices())
+        _tensor_bytes(digest, x.col_indices())
+        _tensor_bytes(digest, x.values())
+    elif x.layout in (torch.sparse_csc, torch.sparse_bsc):
+        _tensor_bytes(digest, x.ccol_indices())
+        _tensor_bytes(digest, x.row_indices())
+        _tensor_bytes(digest, x.values())
+    else:
+        raise ValueError(f"unregistered tensor layout {x.layout}")
+
+
+def _frozen_field(digest, name, value):
+    if isinstance(value, torch.Tensor):
+        _header(digest, "tensor", name)
+        _tensor_bytes(digest, value)
+    elif isinstance(value, np.ndarray):
+        if value.dtype.hasobject:
+            raise ValueError(f"object array cannot identify frozen data: {name}")
+        _header(digest, "array", name, value.dtype.str, value.shape)
+        digest.update(value.tobytes(order="C"))
+    else:
+        if is_dataclass(value):
+            value = asdict(value)
+        elif isinstance(value, SimpleNamespace):
+            value = vars(value)
+        _header(digest, "setting", name, value)
+
+
 def frozen_fingerprint(policy):
-    return fingerprint({k: v for k, v in policy.state_dict().items() if k not in PLASTIC})
+    """Hash all frozen circuit data, independent of host paths and tensor placement."""
+    digest = hashlib.sha256(FROZEN_VERSION.encode("ascii") + b"\0")
+    # Enumerate every path, including aliases. Module.to() may split shared buffers,
+    # so neither Python object identity nor storage addresses belong in this digest.
+    for name, value in sorted(policy.named_parameters(remove_duplicate=False)):
+        if name not in PLASTIC:
+            _header(digest, "parameter", name)
+            _tensor_bytes(digest, value)
+    for name, value in sorted(policy.named_buffers(remove_duplicate=False)):
+        _header(digest, "buffer", name)
+        _tensor_bytes(digest, value)
+    for path, module in sorted(policy.named_modules(remove_duplicate=False)):
+        for field in _FROZEN_FIELDS.get(path, ()):
+            if hasattr(module, field):
+                _frozen_field(digest, (path, field), getattr(module, field))
+    graph = getattr(policy, "graph", None)
+    if graph is not None:
+        for field, value in sorted(vars(graph).items()):
+            _frozen_field(digest, ("graph", field), value)
+    return digest.hexdigest()
 
 
 def changes(policy):

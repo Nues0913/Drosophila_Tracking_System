@@ -14,6 +14,7 @@ from flytrack_v3.circuit import PLASTIC
 from flytrack_v3.plasticity import Fit
 from flytrack_v3.ppo_likelihood import applied_spec
 from flytrack_v3.ppo_reward import approach_cost, approach_spec, collect_with_cost
+from test_circuit_gate import sample_proof
 from torch import nn
 
 from scripts.v3.circuit_export import completed
@@ -171,7 +172,13 @@ def test_cost_requires_a_separate_critic_history_and_frozen_readout():
     )
     cfg = configure_reward(base, args)
     assert cfg == dict(base, approach_cost=approach_spec()) and "approach_cost" not in base
-    for edit in (dict(seed=3), dict(parent="RW2"), dict(speed_control=["p", "q"]), dict(offset=1)):
+    for edit in (
+        dict(seed=0),
+        dict(seed=6),
+        dict(parent="RW2"),
+        dict(speed_control=["p", "q"]),
+        dict(offset=1),
+    ):
         with pytest.raises(ValueError):
             configure_reward(base, SimpleNamespace(**{**vars(args), **edit}))
     plan = schedule(0, cfg)
@@ -324,6 +331,7 @@ def test_matched_controls_cannot_change_the_main_reward_or_seed(variant):
             )
         ),
     )
+    identity.update(sample_proof())
     card = dict(
         identity=identity,
         step=306,
@@ -335,7 +343,20 @@ def test_matched_controls_cannot_change_the_main_reward_or_seed(variant):
         replay=dict(restoration_error=0.0),
         stage1_replay=dict(restoration_error=0.0),
     )
+    card["audit"].update(signed_graph_unchanged=True)
+    card["audit"]["neutral"].update(frozen="x", dynamics="stage2", finite_64s=True)
     assert structural_recipe(cfg, args, card) == cfg
+    for bad in ("lost-round", "altered-lr", "missing-proof"):
+        tampered = deepcopy(card)
+        r = tampered["identity"]["retention"]
+        if bad == "missing-proof":
+            del r["training"]
+        elif bad == "lost-round":
+            r["training"]["students"].pop()
+        else:
+            r["training"]["students"][1]["identity"]["fit"]["lr"] = 0.002
+        with pytest.raises(ValueError):
+            structural_recipe(cfg, args, tampered)
     args.applied_ratio = True
     with pytest.raises(ValueError):
         structural_recipe(cfg, args, card)
@@ -427,20 +448,28 @@ def test_separate_and_apply_biological_projection_on_every_minibatch():
 
 def test_no_critic_only_partial_or_unverified_checkpoint_can_be_exported():
     card = dict(
-        identity=dict(algorithm=ALGORITHM, config=dict(updates=48), original="stage1"),
-        step=48,
-        audit=dict(neutral=dict(eligible=True)),
+        identity=dict(**sample_proof(), algorithm=ALGORITHM, config=parameters(256, 306)),
+        step=306,
+        env_steps=10027008,
+        audit=dict(
+            signed_graph_unchanged=True,
+            neutral=dict(eligible=True, frozen="x", dynamics="stage2", finite_64s=True),
+        ),
         actor_steps=48,
         dynamics="stage2",
         privilege_check=dict(action_error=0.0, privileged_removed=True),
         replay=dict(restoration_error=0.0),
         stage1_replay=dict(restoration_error=0.0),
     )
+    with pytest.raises(ValueError):
+        completed(dict(card, identity={"study": "circuit-development"}, step=96))
     completed(card)
     for edit in (
         dict(step=40),
         dict(actor_steps=0),
-        dict(dynamics="stage1"),
+        dict(dynamics=card["identity"]["original"]),
+        dict(step=48),
+        dict(env_steps=0),
         dict(audit={}),
         dict(privilege_check={}),
         dict(stage1_replay=dict(restoration_error=1)),

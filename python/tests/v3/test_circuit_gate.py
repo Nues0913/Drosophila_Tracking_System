@@ -29,9 +29,20 @@ def result():
     def counts():
         return {k: dict(n=128, success=120, collision=2) for k in CONDITIONS}
 
+    run = dict(
+        revision="a" * 40,
+        device="cpu",
+        torch="2.9.1",
+        backend="torch",
+        world_version="v3-world-1",
+        frozen_version="v3-frozen-2",
+        frozen="frozen",
+    )
     return dict(
         split="development",
         before=dict(
+            **run,
+            vectors=None,
             variant="VO2",
             parent_variant="VO2",
             n=64,
@@ -40,7 +51,7 @@ def result():
             parent="parent",
             dynamics="base",
         ),
-        after=dict(variant="VO3", parent_variant="VO2", dynamics="fit"),
+        after=dict(**run, vectors="vector", variant="VO3", parent_variant="VO2", dynamics="fit"),
         worlds={
             key: dict(motions=dict.fromkeys(MOTIONS), before=counts(), after=counts())
             for key in WORLDS
@@ -66,17 +77,24 @@ def test_collection_hash_covers_the_training_tensor(tmp_path):
         module.collection_manifest(path)
 
 
-@pytest.mark.parametrize("variant", ["VO2", "RW2", "ER2"])
-def test_dagger_budget_covers_each_round_and_both_worlds(variant):
+def budget_inputs(variant):
     cfg, _ = settings()
     seed = 2
     circuit = SimpleNamespace(
         initial_dynamics="original",
+        initial_frozen="x",
         parent_digest="parent",
         policy=SimpleNamespace(config=SimpleNamespace(init_seed=seed), variant=variant),
     )
     common = dict(
-        variant=variant, parent="parent", seed=seed, protocol=file_sha256(DEV), frozen="x", chunk=80
+        variant=variant,
+        parent="parent",
+        seed=seed,
+        protocol=file_sha256(DEV),
+        frozen="x",
+        chunk=80,
+        world_version="v3-world-1",
+        frozen_version="v3-frozen-2",
     )
     cards, inputs = [], []
     for i, (lr, demo) in enumerate(
@@ -130,6 +148,73 @@ def test_dagger_budget_covers_each_round_and_both_worlds(variant):
         cards.append(
             dict(identity=identity, step=96, checkpoint=f"c{i}", vectors=f"v{i}", dynamics=f"d{i}")
         )
+    return circuit, cards, inputs
+
+
+def sample_proof(parent="VO2"):
+    circuit, cards, inputs = budget_inputs(parent)
+    proof = module.check_rounds(circuit, cards, inputs)
+    hashes = [
+        hashlib.sha256((json.dumps(c, sort_keys=True, indent=2) + "\n").encode()).hexdigest()
+        for c in cards
+    ]
+    proof.update(
+        students=cards,
+        collections=inputs,
+        cards=hashes,
+        archives=[hashlib.sha256(str(i).encode()).hexdigest() for i in range(8)],
+    )
+    evidence = result()
+    evidence["before"].update(
+        variant=parent, dynamics="original", seed=2, parent_variant=parent, frozen="x"
+    )
+    evidence["after"] = dict(
+        evidence["before"],
+        variant=parent + "-development",
+        dynamics=cards[-1]["dynamics"],
+        vectors=cards[-1]["vectors"],
+    )
+    return dict(
+        variant=parent,
+        seed=2,
+        parent="parent",
+        frozen="x",
+        world_version="v3-world-1",
+        frozen_version="v3-frozen-2",
+        stage1=hashes[-1],
+        warm_start=cards[-1]["vectors"],
+        original=cards[-1]["dynamics"],
+        retention=dict(training=proof, gate=retention(evidence), evidence=evidence),
+    )
+
+
+@pytest.mark.parametrize("parent", ["VO2", "RW2", "ER2"])
+def test_ppo_identity_requires_a_bound_full_training_history(parent):
+    from copy import deepcopy
+
+    identity = sample_proof(parent)
+    module.verify_qualification(identity)
+    for corrupt in (
+        lambda r: r["training"]["students"].pop(),
+        lambda r: r["training"]["rounds"][2].update(optimizer_steps=95),
+        lambda r: r["training"]["collections"][3].update(demo=0.0),
+        lambda r: r["training"]["collections"][1].update(world_version="v2"),
+        lambda r: r["training"]["students"][2]["identity"]["fit"].update(batch=33),
+        lambda r: r["training"]["cards"].reverse(),
+        lambda r: r["training"]["archives"].pop(),
+        lambda r: r["evidence"]["after"].update(vectors="swapped"),
+        lambda r: r["evidence"]["after"].update(revision="b" * 40),
+        lambda r: r["evidence"]["worlds"]["wind"]["after"]["normal"].update(success=0),
+    ):
+        other = deepcopy(identity)
+        corrupt(other["retention"])
+        with pytest.raises(ValueError):
+            module.verify_qualification(other)
+
+
+@pytest.mark.parametrize("variant", ["VO2", "RW2", "ER2"])
+def test_dagger_budget_covers_each_round_and_both_worlds(variant):
+    circuit, cards, inputs = budget_inputs(variant)
     proof = module.check_rounds(circuit, cards, inputs)
     assert proof["updates"] == 384 and proof["samples"] == 720000
     assert proof["rounds"][-1]["vectors"] == "v3"
@@ -249,6 +334,11 @@ def test_wind_replication_has_a_disjoint_grid_and_does_not_unlock_the_gate():
     model = dict(base, dynamics="end", variant="VO3")
     wind_pair(cells, base, model)
     wind_pair(cells, dict(base, variant="VO3"), model)
+    for seed in range(1, 6):
+        wind_pair(cells, dict(base, seed=seed), dict(model, seed=seed, variant="VO2-development"))
+    for seed in (0, 6, True, 1.0):
+        with pytest.raises(ValueError):
+            wind_pair(cells, dict(base, seed=seed), dict(model, seed=seed))
     for grid in (set(), {("wind", "wander")}, cells | {("v1compat", "wander")}):
         with pytest.raises(ValueError):
             wind_pair(grid, base, model)
@@ -350,6 +440,17 @@ def test_wind_reversals_use_paired_counts_per_motion_and_identical_actors():
             bad = {**repeat, key: dict(repeat[key], **edit)}
             with pytest.raises(ValueError, match="same actors"):
                 offset_sensitivity(first, bad)
+    for field in ("revision", "device", "torch", "backend", "world_version", "frozen_version"):
+        altered = {k: {**repeat[k], field: "other"} for k in ("before", "after")}
+        with pytest.raises(ValueError, match="same actors"):
+            offset_sensitivity(first, {**repeat, **altered})
+        # Even identical cross-offset changes cannot mix environments within a pair.
+        for block in (first, repeat):
+            block["after"][field] = "other"
+        with pytest.raises(ValueError):
+            offset_sensitivity(first, repeat)
+        for block in (first, repeat):
+            block["after"][field] = block["before"][field]
     repeat["worlds"]["wind"]["motions"]["curved"]["noise"]["n"] = 63
     with pytest.raises(ValueError, match="incomplete"):
         offset_sensitivity(first, repeat)
@@ -413,7 +514,8 @@ def test_episode_audit_rechecks_outcomes_even_if_the_summary_was_recomputed():
             variant="VO3",
             noise_scale=0.75 if case == "noise" else None,
             tracking_fraction=0.8,
-            fixed_window_tracking=0.6,
+            within_distance_fraction=0.9,
+            fixed_window_tracking=0.6 if case == "occlusion" else None,
             steps=1200,
             success=True,
             collision=False,
@@ -435,6 +537,11 @@ def test_episode_audit_rechecks_outcomes_even_if_the_summary_was_recomputed():
         dict(contact="obstacle", collision=True, success=False),
         dict(noise_scale=0.75),
         dict(tracking_fraction=0.799),
+        dict(tracking_fraction=0.8001, within_distance_fraction=0.7),
+        dict(tracking_fraction=0.8001),
+        dict(within_distance_fraction=0.7),
+        dict(within_distance_fraction=0.9001),
+        dict(within_distance_fraction=float("inf")),
         dict(tracking_fraction=float("nan")),
     ):
         bad = [dict(rows[0], **change), *rows[1:]]
@@ -446,7 +553,7 @@ def test_episode_audit_rechecks_outcomes_even_if_the_summary_was_recomputed():
 def test_wrong_checkpoint_or_absent_occlusion_cannot_unlock_ppo(monkeypatch, parent):
     data = result()
     data["before"].update(variant=parent, parent_variant=parent)
-    data["after"].update(variant=parent[:-1] + "3", parent_variant=parent)
+    data["after"].update(variant=parent + "-development", parent_variant=parent)
     monkeypatch.setattr(module, "compare", lambda *_: data)
     circuit = SimpleNamespace(
         parent_digest="parent",
@@ -455,7 +562,14 @@ def test_wrong_checkpoint_or_absent_occlusion_cannot_unlock_ppo(monkeypatch, par
         structural_control=parent in ("RW2", "ER2"),
     )
     card = dict(
-        identity=dict(variant=parent, seed=1, frozen="frozen"),
+        identity=dict(
+            variant=parent,
+            seed=1,
+            frozen="frozen",
+            world_version="v3-world-1",
+            frozen_version="v3-frozen-2",
+        ),
+        step=96,
         vectors="vector",
         dynamics="fit",
         audit=dict(
@@ -485,7 +599,7 @@ def test_wrong_checkpoint_or_absent_occlusion_cannot_unlock_ppo(monkeypatch, par
     data["after"]["variant"] = "VO2-speed-study"
     with pytest.raises(ValueError):
         qualification(circuit, card, [], [])
-    data["after"]["variant"] = parent[:-1] + "3"
+    data["after"]["variant"] = parent + "-development"
     other = "RW2" if parent != "RW2" else "VO2"
     data["after"]["parent_variant"] = other
     with pytest.raises(ValueError):

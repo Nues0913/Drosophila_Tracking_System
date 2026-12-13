@@ -10,7 +10,15 @@ from pathlib import Path
 import torch
 from flytrack_core.contracts import file_sha256
 from flytrack_v3.chemistry import latents
-from flytrack_v3.circuit import PLASTIC, changes, fingerprint, frozen_fingerprint, install
+from flytrack_v3.circuit import (
+    FROZEN_VERSION,
+    PLASTIC,
+    changes,
+    fingerprint,
+    frozen_fingerprint,
+    install,
+)
+from flytrack_v3.deterministic import disable_tf32
 from flytrack_v3.ordered import OrderedInference
 from flytrack_v3.plasticity import Plasticity
 from flytrack_v3.stability import quiet
@@ -42,6 +50,7 @@ def restore_vectors(circuit, folder):
     policy = circuit.policy
     if (
         ident.get("world_version") != WORLD_VERSION
+        or ident.get("frozen_version") != FROZEN_VERSION
         or ident["study"] != "circuit-development"
         or ident["protocol"] != file_sha256(DEV)
         or ident["variant"] != policy.variant
@@ -59,8 +68,21 @@ def restore_vectors(circuit, folder):
     return card
 
 
+def require_refresh_boundary(step, interval):
+    """A partial final block did not refresh its sequence starts at that step."""
+    if (
+        type(step) is not int
+        or type(interval) is not int
+        or step < 1
+        or interval < 1
+        or step % interval
+    ):
+        raise ValueError("resume DAgger only at a refresh_every boundary")
+
+
 def resume_fit(circuit, learner, folder, identity):
     card = restore_vectors(circuit, folder)
+    require_refresh_boundary(card["step"], identity["refresh_every"])
     path = Path(folder) / "checkpoint.pt"
     if card["identity"] != identity or file_sha256(path) != card["checkpoint"]:
         raise ValueError("checkpoint provenance changed")
@@ -211,6 +233,7 @@ def refresh_starts(p, data):
 
 
 def fit(circuit, folders, out, config, updates, save_every, revision, *, resume=None, start=None):
+    disable_tf32()
     if updates < 1 or save_every < 1:
         raise ValueError("positive update counts required")
     torch.set_num_threads(1)
@@ -248,6 +271,7 @@ def fit(circuit, folders, out, config, updates, save_every, revision, *, resume=
     labels, weights = target(data, config.gap, config.risk, config.teacher)
     identity = dict(
         world_version=WORLD_VERSION,
+        frozen_version=FROZEN_VERSION,
         study="circuit-development",
         protocol=file_sha256(DEV),
         revision=revision,

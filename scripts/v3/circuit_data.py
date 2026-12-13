@@ -15,7 +15,14 @@ from flytrack_core.contracts import file_sha256
 from flytrack_v2.train.data import pair_assignment, pair_transform
 from flytrack_v2.world.teacher import OcclusionTeacher, PrivilegedTeacher
 from flytrack_v3.chemistry import DETECT, WINDOW, present
-from flytrack_v3.circuit import changes, fingerprint, frozen_fingerprint, observations
+from flytrack_v3.circuit import (
+    FROZEN_VERSION,
+    changes,
+    fingerprint,
+    frozen_fingerprint,
+    observations,
+)
+from flytrack_v3.deterministic import disable_tf32
 from flytrack_v3.diagnostics import kinematics
 from flytrack_v3.world import WORLD_VERSION
 
@@ -33,6 +40,7 @@ def command(distance, bearing, outward, gap):
 
 @torch.no_grad()
 def collect(circuit, out, world, counts, offset, demo, chunk, revision, *, steps=1200):
+    disable_tf32()
     cfg, _ = settings()
     if (
         len(counts) != 4
@@ -152,6 +160,7 @@ def collect(circuit, out, world, counts, offset, demo, chunk, revision, *, steps
     digest = save_state(p / "data.pt", data)
     meta = dict(
         world_version=WORLD_VERSION,
+        frozen_version=FROZEN_VERSION,
         split="collect",
         variant=policy.variant,
         seed=seed,
@@ -226,6 +235,7 @@ def training_set(circuit, folders, device):
         keys = {(m["world"], s) for s in seeds}
         if (
             m.get("world_version") != WORLD_VERSION
+            or m.get("frozen_version") != FROZEN_VERSION
             or m.get("collection") != "observation-dagger-v1"
             or m.get("detect") != DETECT
             or m.get("pair_window") != WINDOW

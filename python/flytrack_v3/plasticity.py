@@ -163,6 +163,8 @@ class Plasticity:
         self.radii = dict(
             zip(PLASTIC, (cfg.max_delta, cfg.chemical_radius, cfg.tau_radius), strict=True)
         )
+        if cfg.tau_factor and (p.core.tau_theta - cfg.tau_radius > _tau_ceiling(p.core)).any():
+            raise ValueError("tau radius does not intersect the trainable range")
 
     def update(self, data, labels, weights):
         """Eq. 11. Labels, safety cases and paired errors exist only on the training side."""
@@ -236,6 +238,8 @@ class Plasticity:
         """Same physiological restrictions after each DAgger or PPO optimizer step."""
         for k, x in self.params.items():
             x.clamp_(self.origin[k] - self.radii[k], self.origin[k] + self.radii[k])
+        if self.cfg.tau_factor:
+            self.p.core.tau_theta.clamp_max_(_tau_ceiling(self.p.core))
         if self.cfg.chemical_factor:
             self.p.core.project_plastic_()
         if self.budget:
@@ -293,3 +297,10 @@ class Plasticity:
             effective_coordinates=sum(p.numel() for p in self.params.values() if p.requires_grad)
             - (idx.numel() if core.gain_theta.requires_grad else 0),
         )
+
+
+def _tau_ceiling(core):
+    """Stay just inside the forward clamp, including softplus rounding."""
+    span = core.config.tau_max_s - core.config.tau_min_s
+    hi = span + math.log(-math.expm1(-span))
+    return hi - 2 * torch.finfo(core.tau_theta.dtype).eps * (abs(hi) + 1)

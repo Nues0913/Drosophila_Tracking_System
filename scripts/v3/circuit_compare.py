@@ -16,7 +16,8 @@ CONDITIONS = ("normal", "occlusion", "noise", "conflict")
 
 
 def validate(meta, records):
-    cfg, _ = settings()
+    cfg, parent = settings()
+    minimum = parent["success_rule"]["fraction"]
     key = (meta["world"], meta["motion"])
     if (
         meta["split"] != "development"
@@ -38,8 +39,16 @@ def validate(meta, records):
             or r["commit"] != meta["revision"]
             or r["artifact_sha256"] != meta["dynamics"]
             or r["variant"] != meta["variant"]
+            or r["noise_scale"] != (cfg["noise_scale"] if r["scenario"] == "noise" else None)
+            or type(r["collision"]) is not bool
+            or type(r["success"]) is not bool
+            or r["contact"] not in ("target", "wall", "both", "none")
             or r["collision"] != (r["contact"] != "none")
-            or (r["success"] and (r["collision"] or r["steps"] != 1200))
+            or type(r["steps"]) is not int
+            or not 1 <= r["steps"] <= 1200
+            or (not r["collision"] and r["steps"] != 1200)
+            or not 0 <= r["tracking_fraction"] <= 1
+            or r["success"] != (not r["collision"] and r["tracking_fraction"] >= minimum)
         ):
             raise ValueError("overlap, missing seed, or mixed artifacts")
         expected.remove(row)
@@ -150,13 +159,74 @@ def compare(first, second):
     return dict(before=i, after=j, files=[refs, models], split="development", worlds=out)
 
 
+def development_targets(report):
+    """Show distances to the joint behavior targets. No inference from one seed."""
+    old, new = report["before"], report["after"]
+    worlds = report["worlds"]
+    if (
+        report["split"] != "development"
+        or set(worlds) != {"wind", "v1compat"}
+        or (old["variant"], new["variant"]) != ("VO2", "VO3")
+        or any(row["parent_variant"] != "VO2" for row in (old, new))
+        or (old["n"], old["offset"]) != (64, 1000)
+        or any(old[k] != new[k] for k in ("parent", "seed", "n", "offset"))
+        or old["dynamics"] == new["dynamics"]
+    ):
+        raise ValueError("require the complete paired VO2 development grid")
+    normal = visible = 0
+    for cell in worlds.values():
+        if set(cell["motions"]) != {"wander", "curved"}:
+            raise ValueError("missing motion")
+        for case in CONDITIONS:
+            a, b = cell["before"][case], cell["after"][case]
+            if a["n"] != 128 or b["n"] != a["n"]:
+                raise ValueError("incomplete cell")
+            if case == "normal":
+                normal += b["success"] - a["success"]
+            if case != "occlusion":
+                visible += b["collision"] - a["collision"]
+
+    wind = worlds["wind"]
+    before, after = (wind[key]["occlusion"] for key in ("before", "after"))
+    avoided = before["collision"] - after["collision"]
+    gained = after["success"] - before["success"]
+    checks = {
+        "collision_reduction": 100 * avoided >= 15 * before["n"],
+        "success_gain": 100 * gained >= 10 * before["n"],
+        "pooled_normal": 100 * normal >= -2 * 256,
+        "pooled_non_occluded_contacts": 100 * visible <= 2 * 768,
+    }
+    for motion, rows in wind["motions"].items():
+        pair = rows["occlusion"]
+        if pair["n"] != 64:
+            raise ValueError("incomplete paired motion")
+        checks[motion] = pair["success_pp"] >= 0 and pair["collision_pp"] <= 0
+    # Counts come from the same episode identities. The net decrease alone
+    # cannot distinguish rescued tracking from a change in failure mode.
+    transitions = wind["paired"]["occlusion"]["transitions"]
+    contact = ("target", "wall", "both")
+    return dict(
+        scope="single-seed development only",
+        net_contacts_avoided=avoided,
+        net_successes_gained=gained,
+        contacts_to_success=sum(transitions.get(x + "->success", 0) for x in contact),
+        contacts_to_miss=sum(transitions.get(x + "->miss", 0) for x in contact),
+        normal_change_pp=100 * normal / 256,
+        non_occluded_contacts_change_pp=100 * visible / 768,
+        checks=checks,
+    )
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("before", "after"):
         parser.add_argument("--" + key, nargs="+", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--development-targets", action="store_true")
     args = parser.parse_args()
     report = compare(args.before, args.after)
+    if args.development_targets:
+        report["development_targets"] = development_targets(report)
     print(write_new(args.out, report))
     for w, result in report["worlds"].items():
         for c, v in result["paired"].items():

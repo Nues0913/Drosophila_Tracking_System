@@ -3,10 +3,12 @@
 from types import SimpleNamespace
 
 import pytest
+from flytrack_core.contracts import file_sha256
 
 from scripts.v3 import circuit_gate as module
-from scripts.v3.circuit_compare import CONDITIONS
+from scripts.v3.circuit_compare import CONDITIONS, development_targets, validate
 from scripts.v3.circuit_gate import MOTIONS, WORLDS, qualification, retention
+from scripts.v3.circuit_world import DEV, episode_numbers, settings, summary
 
 
 def result():
@@ -63,6 +65,82 @@ def test_pool_excludes_occlusion_and_includes_conflict():
     data["worlds"]["wind"]["after"]["normal"]["n"] -= 1
     with pytest.raises(ValueError):
         retention(data)
+
+
+def test_development_counts_do_not_conflate_survival_and_tracking():
+    data = result()
+    data["after"] = dict(data["before"], variant="VO3", dynamics="new")
+    wind = data["worlds"]["wind"]
+    wind["before"]["occlusion"].update(success=23, collision=61)
+    wind["after"]["occlusion"].update(success=23, collision=41)
+    wind["paired"] = {"occlusion": {"transitions": {"target->miss": 18, "wall->miss": 2}}}
+    wind["motions"] = {
+        m: dict(occlusion=dict(n=64, success_pp=0, collision_pp=-15.625)) for m in MOTIONS
+    }
+    out = development_targets(data)
+    assert "single-seed" in out["scope"] and "eligible" not in out
+    assert out["contacts_to_miss"] == 20 and out["contacts_to_success"] == 0
+    assert out["checks"]["collision_reduction"] and not out["checks"]["success_gain"]
+    wind["after"]["occlusion"].update(success=36, collision=42)
+    out = development_targets(data)
+    assert not out["checks"]["collision_reduction"] and out["checks"]["success_gain"]
+    wind["motions"]["curved"]["occlusion"]["collision_pp"] = 1.5625
+    wind["after"]["normal"]["success"] -= 6
+    checks = development_targets(data)["checks"]
+    assert not checks["curved"] and not checks["pooled_normal"]
+    data["after"]["seed"] = 2
+    with pytest.raises(ValueError):
+        development_targets(data)
+
+
+def test_episode_audit_rechecks_outcomes_even_if_the_summary_was_recomputed():
+    cfg, _ = settings()
+    meta = dict(
+        split="development",
+        protocol=file_sha256(DEV),
+        seed=1,
+        n=1,
+        offset=1000,
+        world="wind",
+        motion="curved",
+        revision="source",
+        dynamics="core",
+        variant="VO3",
+    )
+    (seed,) = episode_numbers(cfg, "development", 1, 1000, 1)
+    rows = [
+        dict(
+            run_id="development",
+            train_seed=1,
+            world="wind",
+            motion="curved",
+            scenario=case,
+            episode_seed=seed,
+            commit="source",
+            artifact_sha256="core",
+            variant="VO3",
+            noise_scale=0.75 if case == "noise" else None,
+            tracking_fraction=0.8,
+            fixed_window_tracking=0.6,
+            steps=1200,
+            success=True,
+            collision=False,
+            contact="none",
+        )
+        for case in CONDITIONS
+    ]
+    assert validate(dict(meta, summary=summary(rows)), rows) == ("wind", "curved")
+    for change in (
+        dict(success=False),
+        dict(steps=1199),
+        dict(contact="obstacle", collision=True, success=False),
+        dict(noise_scale=0.75),
+        dict(tracking_fraction=0.799),
+        dict(tracking_fraction=float("nan")),
+    ):
+        bad = [dict(rows[0], **change), *rows[1:]]
+        with pytest.raises(ValueError):
+            validate(dict(meta, summary=summary(bad)), bad)
 
 
 @pytest.mark.parametrize("parent", ["VO2", "RW2", "ER2"])

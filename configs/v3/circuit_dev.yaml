@@ -29,3 +29,12 @@ interventions:
   pathways: [[VA2_adPN, DNb05], [PFL3, DNa02], [LC9, DNp09], [FB5AB, hDeltaC]]
   graph_seeds: [3901, 3902, 3903]
   delayed_steps: [1, 5, 10, 20, 40, 80, 160]
+stage1_windows:
+  version: d3-overlap-v1
+  length: 80
+  burn: 16
+  stride: 64
+  transitions: [160, 760]
+  updates: 96
+  batch: 64
+  sampler: transition-first-permutation

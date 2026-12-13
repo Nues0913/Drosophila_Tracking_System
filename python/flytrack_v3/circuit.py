@@ -33,6 +33,7 @@ GRAPH = "f14ae59534f60bf4dafeaafa1c41ef50a8fb8be7a211054864158b43bce391d1"
 ORIGIN = "0ea1939ed362490ae8787e42c0f23dc7cae9e47cc2cbd20509bdf8d2da1ad332"
 PLASTIC = ("core.gain_theta", "core.gain_delta", "core.tau_theta")
 FROZEN_VERSION = "v3-frozen-2"
+WORLD_VERSION = "v3-world-1"
 STEER = {
     "DNa01": (10442, 10760),
     "DNa02": (523769, 10360),

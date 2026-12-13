@@ -22,9 +22,10 @@ from flytrack_core.metrics import EpisodeMetrics
 from flytrack_sim.env import FlyTrackEnv
 from flytrack_v2.world.wind import WindConfig
 from flytrack_v3.compact import prepare_runtime
-from flytrack_v3.deployment import load_bundle
+from flytrack_v3.portable import load_bundle
 from flytrack_v3.train import sha256
 
+from scripts.v3.deployment_r2 import VIEWS
 from scripts.v3.registry import ROOT, write_new
 
 WORLD = ROOT / "ros2_ws/src/flytrack_world"
@@ -123,9 +124,15 @@ def rollout(policy, env, seed):
     obs, _ = env.reset(seed=seed)
     state = policy.initial_state(1, "cpu")
     metrics = EpisodeMetrics(env.contract.control_dt, 2.0, 0.8, 45.0)
+    armed = False
     while True:
-        action, state, _ = policy(tensors(obs), state)
-        command = action[0].numpy()
+        # Use the same initial freshness barrier and loss behavior as PolicyRuntime.
+        armed = armed or bool(obs["valid"].all())
+        command = np.zeros(2, np.float32)
+        if armed:
+            action, state, _ = policy(tensors(obs), state)
+            if obs["valid"].any():
+                command = action[0].numpy()
         obs, _, terminated, truncated, info = env.step(command)
         metrics.append(
             info["target_distance_m"],
@@ -139,8 +146,17 @@ def rollout(policy, env, seed):
         if terminated or truncated:
             break
     result = {k: None if not math.isfinite(v) else v for k, v in metrics.result().items()}
+    expected = math.ceil(env.episode_seconds / env.contract.control_dt)
+    for key, label in (
+        ("tracked_fraction", "tracked_samples"),
+        ("within_distance_fraction", "within_distance_samples"),
+    ):
+        result[label] = round(result[key] * result["samples"])
+        result[key] = result[label] / expected
+    result["success"] = float(not info["collision"] and result["tracked_fraction"] >= 0.8)
     return dict(
         result,
+        scoring_samples=expected,
         environment_seed=seed,
         duration_s=env.episode_seconds,
         elapsed_s=info["time_s"],
@@ -159,6 +175,9 @@ def run(artifact, out, world, motion, scenario, base, episodes, compact=None, se
     out = Path(out)
     out.mkdir(parents=True, exist_ok=False)
     common = dict(
+        occlusion_view=VIEWS["planar"],
+        schema_version=card["schema_version"],
+        world_version=card["world_version"],
         world=world,
         target_motion=motion,
         scenario=scenario,

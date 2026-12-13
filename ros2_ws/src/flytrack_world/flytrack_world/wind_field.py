@@ -22,10 +22,21 @@ from __future__ import annotations
 import math
 
 import numpy as np
+from flytrack_core.sensing import SensorCorruptor
 from flytrack_core.world import PlumeConfig, PuffPlume
 
 # The 2D world's PlumeConfig needs a finite decay; exp(-age / 1e30) is exactly 1 in float64.
 NO_DECAY_TAU_S = 1e30
+
+# SensorCorruptor reserves SeedSequence children 0, 1 and 2 for left, right
+# and odor. A fixed spawn key keeps the allocation independent of call order.
+WIND_RNG_STREAM = 3
+DIRECTION_STREAM = 4
+ANTENNA_STREAM = 5
+
+
+def _stream(seed: int, index: int) -> np.random.Generator:
+    return np.random.default_rng(np.random.SeedSequence(seed, spawn_key=(index,)))
 
 
 def antenna(wind: np.ndarray, heading: float, angle_deg: float, reference_m_s: float) -> np.ndarray:
@@ -65,18 +76,17 @@ def plume_config(wind_config, sources: int, base: PlumeConfig | None = None) -> 
 class WindPlume(PuffPlume):
     """A PuffPlume whose wind meanders (OU) and is stepped at every plume tick."""
 
-    def __init__(self, wind_config, sources: int = 1, seed: int = 0):
+    def __init__(self, wind_config, sources: int = 1, seed: int = 0, *, legacy_streams=False):
         self.wind_config = wind_config
+        self.legacy_streams = legacy_streams
         super().__init__(plume_config(wind_config, sources), seed)
 
     def reset(self, seed: int = 0, time_s: float = 0.0):
         super().reset(seed, time_s)
-        wind_rng, self.antenna_rng = (
-            np.random.default_rng(child) for child in np.random.SeedSequence(seed).spawn(2)
-        )
-        self.wind_rng = wind_rng
-        self.direction = float(wind_rng.uniform(-math.pi, math.pi))
-        self.eta = math.radians(self.wind_config.direction_std_deg) * float(wind_rng.normal())
+        self.wind_rng = _stream(seed, 0 if self.legacy_streams else DIRECTION_STREAM)
+        self.antenna_rng = _stream(seed, 1 if self.legacy_streams else ANTENNA_STREAM)
+        self.direction = float(self.wind_rng.uniform(-math.pi, math.pi))
+        self.eta = math.radians(self.wind_config.direction_std_deg) * float(self.wind_rng.normal())
         self._wind = self._vector()
 
     @property
@@ -113,12 +123,14 @@ class WindPlume(PuffPlume):
         return (clean + noise).astype(np.float32)
 
 
-WIND_RNG_STREAM = 3  # SensorCorruptor's own streams are children 0-2 (two eyes, odor)
-
-
 def wind_rng(seed: int) -> np.random.Generator:
     """The corruptor's wind-dropout stream, independent of its eye and odor streams."""
-    return np.random.default_rng(np.random.SeedSequence(seed).spawn(WIND_RNG_STREAM + 1)[-1])
+    return _stream(seed, WIND_RNG_STREAM)
+
+
+def sensor_streams(seed: int) -> tuple[SensorCorruptor, np.random.Generator]:
+    """Reserve the same eye, odor and wind dropout streams at every episode reset."""
+    return SensorCorruptor(seed), wind_rng(seed)
 
 
 def wind_dropped(rng: np.random.Generator, probability: float) -> bool:

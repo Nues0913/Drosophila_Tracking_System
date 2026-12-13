@@ -19,6 +19,7 @@ from flytrack_world.wind_field import (  # noqa: E402
     WindPlume,
     antenna,
     plume_config,
+    sensor_streams,
     wind_dropped,
     wind_rng,
 )
@@ -133,3 +134,35 @@ def test_wind_dropout_uses_its_own_stream_and_probability():
     # Independent of SensorCorruptor's eye/odor streams (children 0-2 of the same seed).
     children = np.random.SeedSequence(5).spawn(3)
     assert all(np.random.default_rng(child).random() != wind_rng(5).random() for child in children)
+
+
+@pytest.mark.parametrize("seed", [0, 1, 1_460_100_000])
+def test_wind_antenna_and_corruption_use_six_distinct_streams_on_every_reset(seed):
+    plume = WindPlume(wind2d.WindConfig(), seed=seed)
+    for _ in range(2):
+        sensors, dropout = sensor_streams(seed)
+        expected = [np.random.default_rng(child) for child in np.random.SeedSequence(seed).spawn(6)]
+        readings = [g.random() for g in (*sensors.image_rng, sensors.odor_rng, dropout)]
+        assert readings == [g.random() for g in expected[:4]]
+        assert plume.direction == expected[4].uniform(-math.pi, math.pi)
+        antenna_draw = plume.antenna_rng.random()
+        assert antenna_draw == expected[5].random()
+        direction_draw = (plume.direction + math.pi) / (2 * math.pi)
+        assert len(set([*readings, antenna_draw, direction_draw])) == 6
+        plume.reset(seed)
+
+
+def test_v2_launch_reproduces_legacy_wind_and_noise(monkeypatch):
+    from flytrack_world.contract import v3_world_enabled
+
+    monkeypatch.delenv("FLYTRACK_V3_WORLD_VERSION", raising=False)
+    assert not v3_world_enabled()
+    plume = WindPlume(wind2d.WindConfig(), seed=8, legacy_streams=not v3_world_enabled())
+    wind, noise = (np.random.default_rng(s) for s in np.random.SeedSequence(8).spawn(2))
+    assert plume.direction == wind.uniform(-math.pi, math.pi)
+    np.testing.assert_array_equal(plume.antenna_rng.normal(size=2), noise.normal(size=2))
+    monkeypatch.setenv("FLYTRACK_V3_WORLD_VERSION", "v3-world-1")
+    assert v3_world_enabled()
+    monkeypatch.setenv("FLYTRACK_V3_WORLD_VERSION", "unknown")
+    with pytest.raises(ValueError, match="version"):
+        v3_world_enabled()

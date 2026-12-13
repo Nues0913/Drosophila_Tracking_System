@@ -38,8 +38,12 @@ class PolicyRuntime:
         device: str = "cpu",
         profiler_enabled: bool = False,
         wind: bool = False,
+        *,
+        artifact_spec: str = "v1",
     ):
         self.policy, self.contract, self.device = policy, contract, torch.device(device)
+        # The artifact dispatcher accepts only circuit schema 2 for V3.
+        self.advance_on_loss = artifact_spec == "v3"
         self.profiler_enabled = bool(profiler_enabled)
         self.wind_enabled = bool(wind)
         self.sensor_count = 4 if self.wind_enabled else 3
@@ -154,13 +158,14 @@ class PolicyRuntime:
         self.previous_tick = now
         if not self.armed and valid.all():
             self.armed = True
-        if not valid.any() or not self.armed:
+        lost = not valid.any()
+        if not self.armed or (lost and not self.advance_on_loss):
             self.previous_action[:] = 0
             return self.previous_action.copy(), None, valid
         input_started_ns = monotonic_ns() if self.profiler_enabled else 0
         observation = {
-            "vision": self.vision.copy(),
-            "odor": self.odor.copy(),
+            "vision": np.zeros_like(self.vision) if lost else self.vision.copy(),
+            "odor": np.zeros_like(self.odor) if lost else self.odor.copy(),
             "valid": valid.astype(np.float32),
         }
         if self.wind_enabled:
@@ -220,9 +225,14 @@ class PolicyRuntime:
             np.array([self.contract.linear_accel_max, self.contract.angular_accel_max])
             * self.contract.control_dt
         )
-        self.previous_action = (
-            self.previous_action + np.clip(desired - self.previous_action, -limits, limits)
-        ).astype(np.float32)
+        if lost:
+            # As in the training world, advance once but stop immediately, even
+            # when the previous speed exceeds one acceleration-limited step.
+            self.previous_action.fill(0)
+        else:
+            self.previous_action = (
+                self.previous_action + np.clip(desired - self.previous_action, -limits, limits)
+            ).astype(np.float32)
         if self.profiler_enabled:
             self.last_profile_spans_ns["action_limit"] = [limit_started_ns, monotonic_ns()]
         return self.previous_action.copy(), activity_array, valid

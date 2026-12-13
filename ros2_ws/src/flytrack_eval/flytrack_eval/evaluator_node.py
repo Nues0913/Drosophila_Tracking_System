@@ -28,10 +28,15 @@ from std_msgs.msg import Float64
 
 from .card import card_identity
 from .latency import CausalLatency, SensorTimingCache
+from .scoring import fixed_score, paired_poses, planned_samples, sample_coverage
 
 
 def stamp_seconds(stamp):
     return stamp.sec + stamp.nanosec * 1e-9
+
+
+def stamp_ns(stamp):
+    return stamp.sec * 1_000_000_000 + stamp.nanosec
 
 
 def yaw(pose):
@@ -52,11 +57,13 @@ class EvaluatorNode(Node):
         self.variant = str(self.get_parameter("variant").value)
         self.training_seed = int(self.get_parameter("training_seed").value)
         self.model_card_sha256 = ""
+        self.schema2 = False
         artifact = str(self.get_parameter("artifact").value)
         if artifact:
             card_bytes = (Path(artifact) / "model_card.json").read_bytes()
             card = json.loads(card_bytes)
             self.variant, self.training_seed = card_identity(card)
+            self.schema2 = card.get("spec_version") == "v3"  # card_identity requires schema 2
             self.model_card_sha256 = hashlib.sha256(card_bytes).hexdigest()
             self.get_logger().info(
                 f"Artifact model card sets variant={self.variant}, "
@@ -194,6 +201,7 @@ class EvaluatorNode(Node):
             self.event, self.parameters = message, parameters
             self.started_s = started_s
             self.last_sample_s = None
+            self.last_pose_ns = None
             self.contact = "none"
             self.sensor_stamps.clear()
             self.pending_latency = None
@@ -208,6 +216,11 @@ class EvaluatorNode(Node):
                 float(self.get_parameter("success_time_fraction").value),
                 bearing if bearing > 0 else None,
             )
+            if self.schema2:
+                self.started_ns = round(started_s * 1e9)
+                duration = float(parameters["duration_s"])
+                self.scoring_samples = planned_samples(duration, self.accumulator.dt)
+                self.deadline_ns = self.started_ns + round(duration * 1e9)
         elif self.event is not None and message.episode_id == self.event.episode_id:
             try:
                 terminal = json.loads(message.parameters_json or "{}")
@@ -217,7 +230,7 @@ class EvaluatorNode(Node):
                         self.contact = terminal.get("contact", "unknown")
             except (json.JSONDecodeError, AttributeError):
                 pass
-            self.finish("scenario_complete")
+            self.finish("scenario_complete", stamp_ns(message.header.stamp))
 
     def _contact_type(self, distance):
         position = self.agent.pose.position
@@ -229,7 +242,8 @@ class EvaluatorNode(Node):
         )
         cx = float(self.parameters.get("arena_center_x", 0))
         cy = float(self.parameters.get("arena_center_y", 0))
-        wall = max(abs(position.x - cx), abs(position.y - cy)) + radius >= half
+        edge = max(abs(position.x - cx), abs(position.y - cy))
+        wall = edge > half - radius if self.schema2 else edge + radius >= half
         target_radius = float(
             self.parameters.get(
                 "target_radius_m", float(self.get_parameter("collision_distance_m").value) - radius
@@ -254,13 +268,33 @@ class EvaluatorNode(Node):
     def sample(self):
         if self.accumulator is None or self.agent is None or self.target is None:
             return
-        now = self.get_clock().now().nanoseconds * 1e-9
+        now_ns = self.get_clock().now().nanoseconds
+        now = now_ns * 1e-9
         timeout = float(self.get_parameter("pose_timeout_s").value)
         if self.last_sample_s is not None and now <= self.last_sample_s:
             return
-        stamps = (stamp_seconds(self.agent.header.stamp), stamp_seconds(self.target.header.stamp))
-        if any(stamp < self.started_s or not 0 <= now - stamp <= timeout for stamp in stamps):
-            return
+        if self.schema2:
+            stamps_ns = (stamp_ns(self.agent.header.stamp), stamp_ns(self.target.header.stamp))
+            if (
+                now_ns > self.deadline_ns
+                or len(self.accumulator.distances) >= self.scoring_samples
+                or not paired_poses(
+                    stamps_ns,
+                    self.last_pose_ns,
+                    now_ns,
+                    self.started_ns,
+                    timeout,
+                    self.accumulator.dt,
+                )
+            ):
+                return
+        else:
+            stamps = (
+                stamp_seconds(self.agent.header.stamp),
+                stamp_seconds(self.target.header.stamp),
+            )
+            if any(stamp < self.started_s or not 0 <= now - stamp <= timeout for stamp in stamps):
+                return
         dx = self.target.pose.position.x - self.agent.pose.position.x
         dy = self.target.pose.position.y - self.agent.pose.position.y
         bearing = math.atan2(
@@ -288,17 +322,23 @@ class EvaluatorNode(Node):
         )
         self.pending_latency = None
         self.last_sample_s = now
+        if self.schema2:
+            self.last_pose_ns = stamps_ns
 
-    def finish(self, reason):
+    def finish(self, reason, terminal_ns=None):
         if self.accumulator is None:
             return
-        elapsed = max(0.0, self.get_clock().now().nanoseconds * 1e-9 - self.started_s)
+        if self.schema2:
+            end_ns = self.get_clock().now().nanoseconds if terminal_ns is None else terminal_ns
+            elapsed = max(0.0, (end_ns - self.started_ns) * 1e-9)
+        else:
+            elapsed = max(0.0, self.get_clock().now().nanoseconds * 1e-9 - self.started_s)
         dt = float(self.get_parameter("control_dt").value)
         duration = float(self.parameters.get("duration_s", elapsed))
         terminal_collision = reason == "scenario_complete" and self.accumulator.collision
-        measured_duration = min(duration, elapsed) if terminal_collision else duration
-        expected_samples = max(1, int(math.ceil(measured_duration / dt)))
-        coverage = min(1.0, len(self.accumulator.distances) / expected_samples)
+        measured_duration, expected_samples, coverage = sample_coverage(
+            len(self.accumulator.distances), duration, elapsed, dt, terminal_collision
+        )
         complete = reason == "scenario_complete" and (
             elapsed + 2 * dt >= duration or terminal_collision
         )
@@ -321,6 +361,12 @@ class EvaluatorNode(Node):
                 "completed_recaptures": 0,
                 "censored_recaptures": 0,
             }
+        if self.schema2:
+            # Coverage ends at a terminal contact. Scoring always uses the planned horizon.
+            values.update(
+                fixed_score(values, self.scoring_samples, self.accumulator.success_fraction)
+            )
+            values.update(episode_start_ns=self.started_ns, episode_end_ns=end_ns)
         values["success"] = float(bool(values["success"]) and valid)
         values.update(
             {

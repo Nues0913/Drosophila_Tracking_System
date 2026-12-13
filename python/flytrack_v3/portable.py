@@ -9,14 +9,13 @@ import torch
 from flytrack_core.contracts import file_sha256
 from torch import nn
 
-from flytrack_v3.world import WORLD_VERSION
-
 from .circuit import (
     FROZEN_VERSION,
     PLASTIC,
     PRIMARY,
     SPEED,
     STEER,
+    WORLD_VERSION,
     changes,
     fingerprint,
     frozen_fingerprint,
@@ -185,7 +184,9 @@ def load_bundle(root, device="cpu", *, offline=False):
         or not quiet(circuit)["eligible"]
     ):
         raise ValueError("unverified or unstable circuit update")
+    # Module._apply clears the cached state, including on same-device transfers.
+    runtime = Runtime(circuit).to(device).eval()
     rest = p.refresh_rest_state(full=True)
     if not rest.isfinite().all():
         raise ValueError("invalid resting state")
-    return Runtime(circuit).to(device).eval(), circuit.contract, card
+    return runtime, circuit.contract, card

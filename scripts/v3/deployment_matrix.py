@@ -22,8 +22,8 @@ from pathlib import Path
 import torch
 from flytrack_v3.train import sha256
 
-from scripts.v3.bundles import check_manifest, inventory
-from scripts.v3.checks import matches, protocol_files
+from scripts.v3.checks import matches
+from scripts.v3.deployment_r2 import VIEWS, check_manifest, inventory, protocol_files
 from scripts.v3.registry import ROOT, read, write_new
 
 
@@ -118,6 +118,13 @@ def inspect_attempt(path, cell, engine, cfg, card, base, count, compact):
     if engine == "gazebo":
         launch = read(path / "launch.json")
         matches(launch, card=card, variant=cell.variant, training_seed=seed, compact=compact)
+        if cfg.get("schema_version") == 2:
+            matches(
+                launch,
+                occlusion_view=VIEWS[engine],
+                schema_version=2,
+                world_version=cfg["world_version"],
+            )
         matches(
             launch["arguments"],
             world=cell.world,
@@ -131,6 +138,13 @@ def inspect_attempt(path, cell, engine, cfg, card, base, count, compact):
         if not (path / "manifest.json").is_file():
             return []
         meta = read(path / "manifest.json")
+        if cfg.get("schema_version") == 2:
+            matches(
+                meta,
+                occlusion_view=VIEWS[engine],
+                schema_version=2,
+                world_version=cfg["world_version"],
+            )
         matches(
             meta,
             base=base,
@@ -283,12 +297,21 @@ def execute(args, cfg, cell, folder, base, n):
             raise ValueError(f"inspect interrupted attempt before continuing: {folder}")
         return
     require_retry_notice(args, cell, folder.name)
+    check_external(args)
     cmd = command(args, cfg, cell, folder, base, n)
     folder.mkdir(exist_ok=False)
     write_new(folder / "started.json", dict(base=base, count=n, unix_s=time.time()))
     start = time.monotonic()
     with (folder / "runner.log").open("x") as stream:
-        job = subprocess.run(cmd, stdout=stream, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+        env = dict(os.environ)
+        if args.engine == "gazebo":
+            # Never store approval in the reusable matrix header or invocation log.
+            env["FLYTRACK_V3_BATCH_ORIGIN"] = args.gazebo_after_notice
+            env["FLYTRACK_V3_BATCH_PROTOCOL"] = args.expected
+            env["FLYTRACK_V3_BATCH_RETRY"] = getattr(args, "gazebo_retry", None) or ""
+        job = subprocess.run(
+            cmd, env=env, stdout=stream, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL
+        )
     write_new(
         folder / "finished.json", dict(exit_code=job.returncode, seconds=time.monotonic() - start)
     )
@@ -322,10 +345,13 @@ def check_cell(path, cell, engine, cfg, card, compact):
 
 def scenario_hashes(cfg, root=ROOT):
     """Pin the four input files on Docker and on relocatable ROS installations."""
-    manifest = root / cfg["source"]["files"]
-    if sha256(manifest) != cfg["source"]["files_sha256"]:
-        raise ValueError("changed study source manifest")
-    registered = read(manifest)
+    if cfg.get("schema_version") == 2:
+        registered = cfg["scenario_sha256"]
+    else:  # Offline audit of the historical file list only.
+        manifest = root / cfg["source"]["files"]
+        if sha256(manifest) != cfg["source"]["files_sha256"]:
+            raise ValueError("changed study source manifest")
+        registered = read(manifest)
     hashes = {}
     for scenario in cfg["scenarios"]:
         rel = f"configs/scenarios/{scenario}.yaml"
@@ -367,6 +393,9 @@ def run(args):
         env = {k: os.environ.get(k) for k in names}
     data = dict(
         protocol=args.expected,
+        occlusion_view=VIEWS[args.engine],
+        schema_version=cfg.get("schema_version"),
+        world_version=cfg.get("world_version"),
         engine=args.engine,
         compact=binary,
         policy_cpu=args.policy_cpu,

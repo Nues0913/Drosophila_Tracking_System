@@ -51,6 +51,7 @@ def test_withdrawn_registry_fails_closed_and_preserves_historical_digests():
         "python/flytrack_v3/train.py",
         "scripts/v3/collect_memory.py",
         "scripts/v3/evaluate.py",
+        "scripts/v3/gazebo_cell.py",  # Host guard and schema 2 contract.
         "scripts/v3/pilot.py",
         "scripts/v3/selection.py",
         "scripts/v3/study.py",

@@ -172,6 +172,7 @@ class ConnectomePolicyNode(Node):
             device,
             profiler_enabled=profiler_enabled,
             wind=self.world == "wind",
+            artifact_spec=self.artifact_spec,
         )
         self.tracer = ControlTracer(self, wind=self.world == "wind")
         camera_qos = QoSProfile(

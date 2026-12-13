@@ -20,12 +20,14 @@ from ros_gz_interfaces.srv import SetEntityPose
 from std_srvs.srv import Trigger
 
 from .common import EVENT_QOS, POSE_QOS, WorldNode, now_seconds, param, pose_xy_yaw, spin_main
+from .contract import v3_world_enabled
 from .target_mover import set_pose_request
 
 
 class ScenarioManagerNode(WorldNode):
     def __init__(self):
         super().__init__("scenario_manager")
+        self.v3_world = v3_world_enabled()
         self.world_name = param(self, "world_name", "tracking")
         self.training_seed = int(param(self, "training_seed", self.base_seed))
         self.agent_name = param(self, "agent_name", "agent")
@@ -331,6 +333,14 @@ class ScenarioManagerNode(WorldNode):
             and now - self._agent_stamp <= self.contract.watchdog_s
             and self._target_stamp >= self.started_at_s
             and now - self._target_stamp <= self.contract.watchdog_s
+            and (
+                not self.v3_world
+                or (
+                    round(max(self._agent_stamp, self._target_stamp) * 1e9) <= round(now * 1e9)
+                    and abs(round(self._agent_stamp * 1e9) - round(self._target_stamp * 1e9))
+                    <= round(self.contract.control_dt * 1e9 / 2)
+                )
+            )
         ):
             self._contact = self._contact_type()
             self._collision = self._contact != "none"

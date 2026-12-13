@@ -27,7 +27,7 @@ from .common import (
     spin_main,
     stamp_seconds,
 )
-from .contract import has_wind
+from .contract import has_wind, v3_world_enabled
 from .wind_field import WindPlume
 
 WORLDS = ("v1compat", "wind")
@@ -36,6 +36,7 @@ WORLDS = ("v1compat", "wind")
 class OdorFieldNode(WorldNode):
     def __init__(self):
         super().__init__("odor_field")
+        self.v3_world = v3_world_enabled()
         self.plume_model = param(self, "plume_model", "puff")
         self.plume_config = {
             "wind_x": float(param(self, "wind_x", 0.15)),
@@ -97,7 +98,7 @@ class OdorFieldNode(WorldNode):
         # The wind world's plume replaces the scenario's plume settings, as in 2D (v1compat.py):
         # its filament values come from the wind config, its drift from the meandering wind.
         sources = 2 if self.scenario_spec.name == "conflict" else 1
-        return WindPlume(self.wind_config, sources, seed)
+        return WindPlume(self.wind_config, sources, seed, legacy_streams=not self.v3_world)
 
     def _tick(self):
         if not self.active or self.agent_pose is None or self.target_pose is None:

@@ -1,0 +1,39 @@
+# Independent of the withdrawn R1 protocol. No actor, benchmark or hardware is authorised.
+spec_version: v3
+revision: 2
+schema_version: 2
+status: draft
+world_version: v3-world-1
+parent_sha256: 1b487492b6d91b259e6b2b528535ccd3299a5e74d4654e2ae89387aeef319aed
+occlusion_views: {training: hide_target, planar: blackout, gazebo: blackout}
+episode_seconds: 60
+dt_s: 0.05
+occlusion_s: [8, 38]
+success_rule: {distance_m: 2.0, bearing_deg: 45.0, fraction: 0.8, collision_invalidates: true}
+motions: [curved, wander]
+scenarios: [normal, occlusion, noise, conflict]
+episode_seeds: {stride: 100000, deployment: null}
+seal: null
+compact: null
+scenario_sha256:
+  configs/scenarios/conflict.yaml: ad561106446f51342c9f1c986e3d208df97cc4324ff975a4fd0328ead4ad18ac
+  configs/scenarios/noise.yaml: d42e0173fda9486120b284b703bf37b18511aa8964f8d794378472692915cf15
+  configs/scenarios/normal.yaml: e93142e47b09ed5ca3f43f2f65d1106b6c32241db5f009c361e33c2158632bbf
+  configs/scenarios/occlusion.yaml: 16cd5d79edaa6c86a074c776b5969c9fc096d4fda57b4acfc80d91660c5b46d1
+deployment:
+  worlds: [v1compat, wind]
+  episodes_per_actor_world: 24
+  actors: []
+  train_seed: null
+  pairing: {episodes_per_cell: 3, offset: 0, require_matching_success_and_contact: true}
+  latency: {episodes: 15, motion: curved, scenario: normal, offset: 1000}
+  latency_clock: monotonic_shared_host
+  latency_metric: oldest_required_sensor_generation_to_command_publish
+  min_sample_coverage: 0.95
+  retry: infrastructure_only_once_same_seeds
+  target_clock: simulation
+  frequency_hz: 20
+  max_command_interval_s: 0.05
+  max_pose_skew_s: 0.025
+  latency_p95_strict_max_ms: 50
+  watchdog_s: 0.2

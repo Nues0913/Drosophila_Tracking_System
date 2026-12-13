@@ -9,14 +9,13 @@ import time
 from copy import deepcopy
 
 import numpy as np
-from flytrack_core.sensing import SensorCorruptor
 from flytrack_interfaces.msg import OdorReading, ScenarioEvent, WindReading
 from sensor_msgs.msg import Image
 from std_msgs.msg import String
 
 from .common import CAMERA_QOS, EVENT_QOS, SENSOR_QOS, WorldNode, spin_main, stamp_seconds
 from .timing import TIMING_QOS, SensorTimingRelay
-from .wind_field import wind_dropped, wind_rng
+from .wind_field import sensor_streams, wind_dropped
 
 
 def decode_image(message: Image) -> np.ndarray:
@@ -61,8 +60,7 @@ def decode_image(message: Image) -> np.ndarray:
 class SensorCorruptorNode(WorldNode):
     def __init__(self):
         super().__init__("sensor_corruptor")
-        self.corruptor = SensorCorruptor(self.base_seed)
-        self.wind_rng = wind_rng(self.base_seed)
+        self.corruptor, self.wind_rng = sensor_streams(self.base_seed)
         self.timing = SensorTimingRelay(self)
         self.camera_publishers = [
             self.create_publisher(Image, f"/fly/camera/{eye}/image_raw", CAMERA_QOS)
@@ -90,8 +88,7 @@ class SensorCorruptorNode(WorldNode):
     def _scenario(self, message):
         new, _ = self.consume_event(message)
         if new:
-            self.corruptor.reset(int(message.seed))
-            self.wind_rng = wind_rng(int(message.seed))
+            self.corruptor, self.wind_rng = sensor_streams(int(message.seed))
             self.timing.reset()
 
     def _image(self, message, eye: int):

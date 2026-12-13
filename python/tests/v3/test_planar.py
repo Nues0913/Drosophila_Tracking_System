@@ -80,3 +80,49 @@ def test_rollout_resets_actor_and_classifies_contact(contract):
     assert planar.contact(env) == "wall"
     env.target_pose = env.agent_pose.copy()
     assert planar.contact(env) == "both"
+
+
+def test_blackout_preserves_valid_image_and_is_not_a_dropout(contract):
+    env = planar.make_world(contract, "wind", "curved", "occlusion")
+    env.reset(seed=43)
+    for t, blackout in ((7.95, False), (8.0, True), (37.95, True), (38.0, False)):
+        env.time_s = t
+        env._acquire_vision()
+        obs = env._observation()
+        assert obs["valid"][:2].all()
+        assert bool((obs["vision"] == 0).all()) == blackout
+
+
+def test_planar_loss_stops_but_advances_after_activation(contract):
+    steps = []
+    inputs = []
+    env = planar.make_world(contract, "v1compat", "curved", "normal", 0.2)
+    reset, step = env.reset, env.step
+
+    def reset_missing(seed):
+        obs, info = reset(seed=seed)
+        obs["valid"][:] = 0
+        return obs, info
+
+    def change(command):
+        inputs.append(command.copy())
+        obs, *rest = step(command)
+        if len(inputs) == 2:
+            obs["valid"][:] = 0
+        return obs, *rest
+
+    env.reset = reset_missing
+    env.step = change
+
+    class Observer:
+        def initial_state(self, batch_size, device):
+            return 0
+
+        def __call__(self, obs, state):
+            steps.append((state, bool(obs["valid"].any())))
+            return torch.tensor([[0.25, 0.5]]), state + 1, None
+
+    result = planar.rollout(Observer(), env, 43)
+    assert steps == [(0, True), (1, False), (2, True)]
+    assert [bool(x.any()) for x in inputs] == [False, True, False, True]
+    assert result["scoring_samples"] == 4

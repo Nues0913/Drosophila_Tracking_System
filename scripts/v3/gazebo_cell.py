@@ -14,8 +14,19 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
+from flytrack_v3 import portable
 from flytrack_v3.train import sha256
+
+from scripts.v3.deployment_matrix import (
+    cells,
+    check_external,
+    require_retry_notice,
+    scenario_hashes,
+)
+from scripts.v3.deployment_r2 import VIEWS, check_manifest, protocol_files
+from scripts.v3.registry import read
 
 
 def stop(workers):
@@ -35,14 +46,77 @@ def stop(workers):
             return
 
 
-def run(args):
+def registered_attempt(args):
+    """Check the external host before reading artifacts or creating outputs."""
+    origin = os.environ.pop("FLYTRACK_V3_BATCH_ORIGIN", None)
+    check_external(SimpleNamespace(engine="gazebo", gazebo_after_notice=origin))
+    expected = os.environ.pop("FLYTRACK_V3_BATCH_PROTOCOL", None)
+    if not expected:
+        raise PermissionError("a registered deployment batch is required")
+    cfg, _ = protocol_files(expected)
     out, actor = args.out.resolve(), args.artifact.resolve()
-    card_path = actor / "model_card.json"
-    card = json.loads(card_path.read_text())
-    if card["spec_version"] != "v3":
-        raise ValueError("Requires a V3 export")
+    table = check_manifest(actor.parent.parent, cfg, expected)
+    card = portable.inspect(actor)
     seed = card["provenance"]["train_seed"]
-    contract = actor / "base/sensor_contract.json"
+    if (
+        actor.name != f"s{seed}"
+        or actor.parent.name != card["variant"]
+        or seed != cfg["deployment"]["train_seed"]
+        or card["variant"] not in cfg["deployment"]["actors"]
+        or args.compact is None
+        or sha256(args.compact) != table["compact"]
+        or args.seconds != cfg["episode_seconds"]
+    ):
+        raise ValueError("cell disagrees with the registered deployment")
+    # Validate this exact attempt against its parent matrix and initial or retry seed.
+    if len(out.parents) < 6:
+        raise ValueError("missing deployment matrix")
+    batch = out.parents[5]
+    meta = read(batch / "matrix.json")
+    started = read(out.parent / "started.json")
+    audit = SimpleNamespace(
+        engine="gazebo", gazebo_retry=os.environ.pop("FLYTRACK_V3_BATCH_RETRY", None)
+    )
+    if (
+        out.name != "data"
+        or meta["engine"] != "gazebo"
+        or meta["protocol"] != expected
+        or meta["world_version"] != portable.WORLD_VERSION
+        or meta["schema_version"] != portable.SCHEMA
+        or meta["occlusion_view"] != VIEWS["gazebo"]
+        or meta["actors"] != sha256(actor.parent.parent / "deployment.json")
+        or meta["scenarios"] != scenario_hashes(cfg)
+        or meta["compact"] != table["compact"]
+        or meta["clock_ms"] != args.clock_ms
+        or meta["policy_cpu"] != args.policy_cpu
+        or (started["base"], started["count"]) != (args.base, args.episodes)
+        or args.narrow is not None
+    ):
+        raise ValueError("cell has no matching batch attempt")
+    for cell in cells(cfg, "gazebo"):
+        if batch / cell.path != out.parent.parent or (
+            cell.variant,
+            cell.world,
+            cell.scenario,
+            cell.motion,
+        ) != (card["variant"], args.world, args.scenario, args.motion):
+            continue
+        attempt = out.parent.name
+        require_retry_notice(audit, cell, attempt)
+        index = args.base - cell.base
+        if (attempt == "initial" and index == 0 and args.episodes == cell.episodes) or (
+            attempt == f"retry-{index}" and args.episodes == 1 and 0 <= index < cell.episodes
+        ):
+            break
+    else:
+        raise ValueError("unregistered deployment cell or seed")
+    return out, actor, card, actor / "sensor_contract.json"
+
+
+def run(args):
+    out, actor, card, contract = registered_attempt(args)
+    card_path = actor / "model_card.json"
+    seed = card["provenance"]["train_seed"]
     if not contract.exists() or args.episodes <= 0 or args.seconds <= 0:
         raise ValueError("Missing contract or invalid horizon")
     out.mkdir(parents=True, exist_ok=False)
@@ -50,6 +124,7 @@ def run(args):
     env.update(
         GZ_PARTITION=f"flytrack-v3-{os.getpid()}",
         GZ_IP="127.0.0.1",
+        FLYTRACK_V3_WORLD_VERSION=portable.WORLD_VERSION,
         OMP_NUM_THREADS="1",
         OPENBLAS_NUM_THREADS="1",
         MKL_NUM_THREADS="1",
@@ -62,6 +137,9 @@ def run(args):
     manifest = {
         "arguments": {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()},
         "card": sha256(card_path),
+        "schema_version": portable.SCHEMA,
+        "world_version": portable.WORLD_VERSION,
+        "occlusion_view": VIEWS["gazebo"],
         "variant": card["variant"],
         "training_seed": seed,
         "compact": sha256(args.compact) if args.compact else None,

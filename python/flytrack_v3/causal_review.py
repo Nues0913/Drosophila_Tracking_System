@@ -17,7 +17,7 @@ TIMES = (
 )
 
 
-def validate_controller(lines, world, watchdog_s):
+def validate_controller(lines, world, watchdog_s, *, schema_version=1):
     """Rebuild the two reset barriers and verify the actor was armed only by fresh inputs."""
     names = SENSORS if world == "wind" else SENSORS[:3]
     records = {}
@@ -53,6 +53,8 @@ def validate_controller(lines, world, watchdog_s):
             raise ValueError("invalid command history")
         if seq and r["started_ns"] < records[seq - 1]["published_ns"]:
             raise ValueError("controller time regressed")
+        if seq and records[seq - 1]["epoch"] == len(resets) and now <= records[seq - 1]["stamp_ns"]:
+            raise ValueError("duplicate or regressing command timestamp")
         expired = []
         for name, stamp, ok in zip(names, stamps, flags, strict=True):
             if stamp is not None and (type(stamp) is not int or stamp < 0):
@@ -71,8 +73,8 @@ def validate_controller(lines, world, watchdog_s):
         speed, turn = r["action"]
         if (
             r["armed"] != armed
-            or r["inference"] != (armed and any(flags))
-            or (not r["inference"] and (speed != 0 or turn != 0))
+            or r["inference"] != (armed and (schema_version == 2 or any(flags)))
+            or ((not r["inference"] or not any(flags)) and (speed != 0 or turn != 0))
             or not -1e-6 <= speed <= 0.500001
             or not abs(turn) <= 1.500001
         ):
@@ -191,12 +193,25 @@ def analyze_episode(row, traces, commands, resets, world, cfg):
     sim = selected[-1]["stamp_ns"] - selected[0]["stamp_ns"]
     wall = selected[-1]["published_ns"] - selected[0]["published_ns"]
     if len(selected) > 1 and (
-        min(sim, wall) <= 0 or any(a["stamp_ns"] > b["stamp_ns"] for a, b in pairwise(selected))
+        min(sim, wall) <= 0 or any(a["stamp_ns"] >= b["stamp_ns"] for a, b in pairwise(selected))
     ):
         raise ValueError("nonpositive timing interval")
     counts = sum(c["inference"] for c in selected)
     nominal = cfg["deployment"]["frequency_hz"]
     intervals = len(selected) - 1
+    period = round(1e9 * cfg["deployment"].get("max_command_interval_s", 1 / nominal))
+    gaps = [b["stamp_ns"] - a["stamp_ns"] for a, b in pairwise(selected)]
+    if cfg.get("schema_version") == 2:
+        # Do not let a missing prefix or suffix disappear from a fast middle span.
+        edges = [
+            selected[0]["stamp_ns"] - row["episode_start_ns"],
+            row["episode_end_ns"] - selected[-1]["stamp_ns"],
+        ]
+        if min(edges) < 0:
+            raise ValueError("commands outside the episode clock")
+        gaps.extend(edges)
+    late = [g for g in gaps if g > period + 1]
+    missed = sum(max(1, round(g * nominal / 1e9) - 1) for g in late)
     limit = cfg["deployment"]["min_sample_coverage"]
     expected = max(counts, row["inference_wall_samples"], row["expected_samples"])
     expired = Counter(s for c in selected for s in c["expired"])
@@ -215,7 +230,9 @@ def analyze_episode(row, traces, commands, resets, world, cfg):
         wall_ns=wall,
         sim_hz=intervals * 1e9 / sim if sim else None,
         wall_hz=intervals * 1e9 / wall if wall else None,
-        missing_periods=max(0, round(sim * nominal / 1e9) - intervals),
+        max_gap_ns=max(gaps, default=0),
+        late_intervals=len(late),
+        missing_periods=missed,
         complete=bool(n / expected >= limit and row["sample_coverage"] >= limit),
         quantiles=quantiles,
     ), dict(delays)
@@ -252,6 +269,7 @@ def pool(episodes, delays, cfg):
         sim_hz=hz,
         wall_hz=ints * 1e9 / wall if wall else None,
         missing_periods=missed,
+        max_gap_ns=max((e.get("max_gap_ns", 0) for e in episodes), default=0),
         frequency_passed=speed_ok,
         latency_passed=delay_ok,
         quantiles=metrics,

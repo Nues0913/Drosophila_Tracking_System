@@ -1,12 +1,23 @@
 """Load the deployment sensor contract that every world node must be given (#140, E9)."""
 
 import json
+import os
 from pathlib import Path
 
 from flytrack_core.contracts import SensorContract
 
 # The fields SensorContractV2 adds to v1's (docs/v2/interfaces.md section 1).
 V2_WIND_FIELDS = ("wind_hz", "antenna_angle_deg", "wind_reference_m_s")
+
+
+def v3_world_enabled() -> bool:
+    """The V3 launcher supplies a version. Preserve the older launches without a flag."""
+    version = os.environ.get("FLYTRACK_V3_WORLD_VERSION")
+    if version is None:
+        return False
+    if version != "v3-world-1":
+        raise ValueError("unsupported V3 world version")
+    return True
 
 
 def load_required_contract(path: str) -> SensorContract:

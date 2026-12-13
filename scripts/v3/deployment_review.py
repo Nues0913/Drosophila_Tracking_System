@@ -12,8 +12,8 @@ from flytrack_v3.causal_review import analyze_episode, pool, validate_controller
 from flytrack_v3.train import sha256
 
 from scripts.v3 import deployment_matrix as matrix
-from scripts.v3.bundles import check_manifest
-from scripts.v3.checks import matches, protocol_files
+from scripts.v3.checks import matches
+from scripts.v3.deployment_r2 import VIEWS, check_manifest, protocol_files
 from scripts.v3.registry import read, write_new
 
 
@@ -27,6 +27,31 @@ def outcome(row, cfg, gaz):
     frac = row["tracked_fraction"]
     if not 0 <= frac <= 1 or row["samples"] < 1:
         raise ValueError("invalid tracking result")
+    if cfg.get("schema_version") == 2:
+        planned = round(cfg["episode_seconds"] / cfg["dt_s"])
+        counts = [
+            row[k]
+            for k in ("tracked_samples", "within_distance_samples", "samples", "scoring_samples")
+        ]
+        tracked, near, n, total = counts
+        if (
+            any(type(v) is not int for v in counts)
+            or not 0 <= tracked <= near <= n <= total == planned
+            or row["duration_s"] != cfg["episode_seconds"]
+            or frac != tracked / planned
+            or row["within_distance_fraction"] != near / planned
+        ):
+            raise ValueError("invalid fixed-horizon scoring")
+        if gaz:
+            start, end = row["episode_start_ns"], row["episode_end_ns"]
+            if (
+                type(start) is not int
+                or type(end) is not int
+                or not 0 <= start < end
+                or abs((end - start) - row["elapsed_s"] * 1e9) > 1
+                or not math.isfinite(row["elapsed_s"])
+            ):
+                raise ValueError("invalid episode clock")
     ok = frac >= rule["fraction"] and not hit
     matches(row, success=float(ok), collision_rate=float(hit))
     if gaz:
@@ -56,7 +81,12 @@ def timing(data, selected, cell, cfg):
         if t["episode_id"] in selected:
             by_episode[t["episode_id"]].append(t)
     with (data / "policy.log").open() as f:
-        commands, resets = validate_controller(f, cell.world, cfg["deployment"]["watchdog_s"])
+        commands, resets = validate_controller(
+            f,
+            cell.world,
+            cfg["deployment"]["watchdog_s"],
+            schema_version=cfg.get("schema_version", 1),
+        )
     for i, r in selected.items():
         yield i, analyze_episode(r, by_episode[i], commands, resets, cell.world, cfg)
 
@@ -98,6 +128,10 @@ def review_cell(path, decisions, cell, cfg, engine, meta):
 def review_engine(root, engine, actors, manifest, cfg, expected):
     meta = read(root / "matrix.json")
     table = read(root / "index.json")
+    if cfg.get("schema_version") == 2:
+        matches(
+            meta, occlusion_view=VIEWS[engine], schema_version=2, world_version=cfg["world_version"]
+        )
     cards = {a["variant"]: a["files"]["model_card.json"] for a in manifest["actors"]}
     matches(
         meta,
@@ -192,13 +226,7 @@ def compare(planar, gazebo, cfg):
 def calculate(actors, planar, gazebo, expected, origin=None):
     cfg, _ = protocol_files(expected)
     manifest = check_manifest(actors, cfg, expected, True)
-    if "origin_sha256" in manifest:
-        from scripts.v3.port_actors import link_origin
-
-        if origin is None:
-            raise ValueError("supply the sealed source for the ported actors")
-        link_origin(origin, actors, cfg, expected)
-    elif origin is not None:
+    if origin is not None or "origin_sha256" in manifest:
         raise ValueError("unexpected origin for a native deployment")
     a = review_engine(planar, "planar", actors, manifest, cfg, expected)
     b = review_engine(gazebo, "gazebo", actors, manifest, cfg, expected)
@@ -210,6 +238,15 @@ def calculate(actors, planar, gazebo, expected, origin=None):
     return dict(
         protocol=expected,
         seal=manifest["seal"],
+        occlusion_views=VIEWS,
+        world_version=cfg.get("world_version"),
+        schema_version=cfg.get("schema_version"),
+        actuator_delay=dict(
+            source="DiffDrive and policy acceleration limits",
+            estimate_ms=25,
+            measured=False,
+            subtracted_from_latency=False,
+        ),
         planar=a,
         gazebo=b,
         pairs=groups,

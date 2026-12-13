@@ -11,7 +11,7 @@ from flytrack_v2.world.draws import PLUME_STREAM, HashDraws, V1Draws
 from flytrack_v2.world.v1compat import V1CompatWorld
 from torch import Tensor
 
-WORLD_VERSION = "v3-world-1"
+from .circuit import WORLD_VERSION
 
 
 class _HashDraws(HashDraws):

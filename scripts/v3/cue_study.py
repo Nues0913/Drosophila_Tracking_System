@@ -184,20 +184,30 @@ def collect(circuit, seed, cell, args):
     return records, checks, intact, actor.history
 
 
-def replay(p, group, data, history):
-    n = len(group)
-    device = p.log_std.device
+def window(group):
     ids = np.asarray([e["row"] for e in group])
     t = np.asarray([e["t"] for e in group])
     ticks = t[None, :] + np.arange(FOLLOW)[:, None]
     valid = np.arange(FOLLOW)[:, None] < np.array([e["n"] for e in group])
-    safe = np.where(valid, ticks, t)
-    live = torch.as_tensor(valid, device=device)
+    return ids, t, np.where(valid, ticks, t), valid
+
+
+def replay(p, group, data, history):
+    ids, t, safe, valid = window(group)
     state, k = (
         torch.stack([history[t0 - START][j][i] for i, t0 in zip(ids, t, strict=True)])
         for j in (0, 1)
     )
     real = torch.stack([h[2] for h in history])[safe - START, ids]
+    arrays, err, _ = probe(p, data, ids, safe, valid, state, k, real, alter)
+    return arrays, err
+
+
+def probe(p, data, ids, safe, valid, state, k, real, transform):
+    """Replay a common visual history, independently advancing each receptor and core."""
+    n = len(ids)
+    device = p.log_std.device
+    live = torch.as_tensor(valid, device=device)
 
     def read(name):
         return torch.as_tensor(data[name][ids, safe], device=device)
@@ -220,8 +230,8 @@ def replay(p, group, data, history):
             valid=flags[j].repeat(times, 1),
             vision=blank,
         )
-        sensed, sensory = p.sense(alter(obs, n), sensory)
-        controls.append(sensed[:n, cols])
+        sensed, sensory = p.sense(transform(obs, n), sensory)
+        controls.append(sensed[:, cols].reshape(times, n, -1))
         x = real[j].repeat(times, 1)
         x[:, cols] = sensed[:, cols]
         step = p.forward_code(x, v)
@@ -229,9 +239,10 @@ def replay(p, group, data, history):
         command.append(step.dist.mode().reshape(times, n, 2))
         rates.append(step.aux["dn_rates"].reshape(times, n, 10))
     a, d = torch.stack(command).transpose(1, 2), torch.stack(rates).transpose(1, 2)
+    receptors = torch.stack(controls).transpose(1, 2)
     err = {
         "replay": (a[:, :, 0] - read("command")).abs()[live].max().item(),
-        "chem": (torch.stack(controls) - real[:, :, cols]).abs()[live].max().item(),
+        "chem": (receptors[:, :, 0] - real[:, :, cols]).abs()[live].max().item(),
         "decode": (decode(p, d.flatten(0, 2)).reshape_as(a) - a).abs()[live].max().item(),
     }
     if (
@@ -242,16 +253,20 @@ def replay(p, group, data, history):
         raise ValueError(f"invalid replay: {err}")
     for z in (real, a, d):
         z[~live] = 0
-    return {
-        key: x.cpu().numpy()
-        for key, x in dict(
-            start=state,
-            k=k,
-            code=real.transpose(0, 1),
-            command=a.transpose(0, 1),
-            rates=d.transpose(0, 1),
-        ).items()
-    }, err
+    return (
+        {
+            key: x.cpu().numpy()
+            for key, x in dict(
+                start=state,
+                k=k,
+                code=real.transpose(0, 1),
+                command=a.transpose(0, 1),
+                rates=d.transpose(0, 1),
+            ).items()
+        },
+        err,
+        receptors,
+    )
 
 
 @torch.no_grad()

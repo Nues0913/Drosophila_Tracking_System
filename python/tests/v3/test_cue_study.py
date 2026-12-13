@@ -140,3 +140,24 @@ def test_report_rejects_missing_arms_even_if_counts_look_correct():
     records[-1]["intervention"] = records[-2]["intervention"]
     with pytest.raises(ValueError):
         identities(records)
+
+
+def test_geometry_pairing_prefers_distance_then_angle_and_excludes_missing_inputs():
+    from scripts.v3.cue_report import geometry_pairs
+
+    d = np.ones((1, 270))
+    angle = np.zeros_like(d)
+    closing = np.zeros_like(d)
+    live = np.arange(270)[None] < 260
+    valid = np.ones((1, 270, 4))
+    d[0, [170, 180, 200, 220, 240, 250, 260]] = [0.52, 1.5, 0.54, 0.53, 0.53, 0.52, 0.52]
+    angle[0, 220] = np.deg2rad(4.0)
+    closing[0, 170] = 0.04
+    closing[0, 200:] = -0.08
+    valid[0, 248, 2] = 0
+    data = dict(d=d, bearing=angle, closing=closing, live=live, valid=valid)
+    assert list(geometry_pairs(data, 0)) == [("distance", 170, 180), ("motion", 170, 240)]
+    angle[0, 200:] = np.deg2rad(16)
+    assert list(geometry_pairs(data, 0)) == [("distance", 170, 180)]
+    live[:] = False
+    assert not list(geometry_pairs(data, 0))

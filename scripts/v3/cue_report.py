@@ -12,7 +12,7 @@ from flytrack_v3.cpu import ScipyInference
 
 from scripts.v3.circuit_audit import REGISTRY, decode
 from scripts.v3.circuit_io import read, write_new
-from scripts.v3.cue_study import ARMS, CELLS, DELAYS, DEV, EPS, FOLLOW, STOP, N, events, grid
+from scripts.v3.cue_study import ARMS, CELLS, DELAYS, DEV, EPS, FOLLOW, START, STOP, N, events, grid
 from scripts.v3.odor_report import readout, write_table
 from scripts.v3.odor_timing import classify
 
@@ -221,6 +221,54 @@ def effects(p, replay, points, traj):
     return output, error
 
 
+def geometry_pairs(traj, i):
+    """At most one aligned pair of each kind, within the same first episode."""
+    t = np.arange(START + 10, min(STOP, int(traj["live"][i].sum())), 10)
+    d = traj["d"][i].astype(float)
+    angle = np.abs(np.degrees(traj["bearing"][i].astype(float)))
+    velocity = traj["closing"][i]
+    valid = traj["valid"][i, :, 2] > 0.5
+    t = t[(angle[t] <= 45) & valid[t[:, None] + np.arange(-10, 1)].all(1)]
+    near = t[d[t] <= 0.65]
+    far = t[(d[t] >= 1.2) & (d[t] <= 2)]
+    if len(near) and len(far):
+        yield "distance", int(near[0]), int(far[0])
+    candidates = []
+    for a in near[velocity[near] >= 0.03]:
+        for b in near[velocity[near] <= -0.03]:
+            gap, turn = abs(d[a] - d[b]), abs(angle[a] - angle[b])
+            if abs(a - b) >= 20 and gap <= 0.1 and turn <= 15:
+                candidates.append((gap, turn, int(a), int(b)))
+    if candidates:
+        _, _, a, b = min(candidates)
+        yield "motion", a, b
+
+
+def pair_samples(traj, records):
+    rows = []
+    for i, r in enumerate(records):
+        for kind, a, b in geometry_pairs(traj, i):
+            item = {k: r[k] for k in FIELDS}
+            item["kind"] = kind
+            for label, j in (("first", a), ("second", b)):
+                dose = traj["odor"][i, j].mean(dtype=float)
+                orn = traj["chemical"][i, j, :4].reshape(2, 2).mean(0, dtype=float)
+                metrics = dict(
+                    tick=j,
+                    d=traj["d"][i, j],
+                    angle=abs(np.degrees(traj["bearing"][i, j])),
+                    closing=traj["closing"][i, j],
+                    dose=dose,
+                    change=dose - traj["odor"][i, j - 10 : j].mean(dtype=float),
+                    full=orn[0],
+                    partial=orn[1],
+                    speed=traj["command"][i, j, 0],
+                )
+                item.update({label + "_" + k: v for k, v in metrics.items()})
+            rows.append(item)
+    return rows
+
+
 def cell_data(folder, seed, cell, revision, p):
     m = read(folder / "manifest.json")
     validate_rows(m, seed, cell, revision)
@@ -258,18 +306,19 @@ def cell_data(folder, seed, cell, revision, p):
         recheck=error,
         manifest=file_sha256(folder / "manifest.json"),
     )
-    return identities(rows), measured, changes, stats
+    return identities(rows), measured, changes, stats, pair_samples(traj, rows[: 2 * N])
 
 
 @torch.no_grad()
 def report(root, models, out):
     revision = (root / "commit").read_text().strip()
-    episodes, measures, samples, checks = [], [], [], {}
+    episodes, measures, samples, checks, pairs = [], [], [], {}, []
     for seed in range(1, 6):
         p = load_circuit(models, REGISTRY, "VO2", seed).policy
         for c in range(len(CELLS)):
             folder = root / "cohort" / f"seed{seed}-{c}"
-            rows, items, effects, stats = cell_data(folder, seed, c, revision, p)
+            rows, items, effects, stats, matched = cell_data(folder, seed, c, revision, p)
+            pairs.extend(matched)
             checks[folder.name] = stats
             episodes.extend(rows)
             measures.extend(items)
@@ -282,6 +331,7 @@ def report(root, models, out):
         ("episodes", episodes),
         ("events", measures),
         ("effects", samples),
+        ("geometry", pairs),
         ("comparisons", comparisons(episodes)),
     ):
         result[name] = dict(rows=len(table), sha256=write_table(out / f"{name}.csv", table))

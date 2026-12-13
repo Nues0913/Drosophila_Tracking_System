@@ -1,9 +1,14 @@
 """PPO starts only after paired retention. No formal data are used."""
 
+import hashlib
+import json
+import zipfile
+from dataclasses import asdict
 from types import SimpleNamespace
 
 import pytest
 from flytrack_core.contracts import file_sha256
+from flytrack_v3.plasticity import Fit
 
 from scripts.v3 import circuit_gate as module
 from scripts.v3.circuit_compare import (
@@ -41,6 +46,112 @@ def result():
             for key in WORLDS
         },
     )
+
+
+def test_collection_hash_covers_the_training_tensor(tmp_path):
+    path = tmp_path / "round.zip"
+    meta = {"sha256": hashlib.sha256(b"first").hexdigest()}
+    for payload in (b"first", b"other"):
+        with zipfile.ZipFile(path, "w") as z:
+            z.writestr("wind/manifest.json", json.dumps(meta))
+            z.writestr("wind/data.pt", payload)
+        if payload == b"first":
+            assert module.collection_manifest(path) == meta
+        else:
+            with pytest.raises(ValueError, match="digest"):
+                module.collection_manifest(path)
+    with zipfile.ZipFile(path, "a") as z:
+        z.writestr("v1compat/manifest.json", json.dumps(meta))
+    with pytest.raises(ValueError, match="unambiguous"):
+        module.collection_manifest(path)
+
+
+@pytest.mark.parametrize("variant", ["VO2", "RW2", "ER2"])
+def test_dagger_budget_covers_each_round_and_both_worlds(variant):
+    cfg, _ = settings()
+    seed = 2
+    circuit = SimpleNamespace(
+        initial_dynamics="original",
+        parent_digest="parent",
+        policy=SimpleNamespace(config=SimpleNamespace(init_seed=seed), variant=variant),
+    )
+    common = dict(
+        variant=variant, parent="parent", seed=seed, protocol=file_sha256(DEV), frozen="x", chunk=80
+    )
+    cards, inputs = [], []
+    for i, (lr, demo) in enumerate(
+        zip((0.00045, 0.00032, 0.00021, 0.0001), (1, 0.5, 0.25, 0), strict=True)
+    ):
+        offset = 11000 + i * 1000
+        source = cards[-1]["dynamics"] if i else "original"
+        for w in ("wind", "v1compat"):
+            inputs.append(
+                dict(
+                    **common,
+                    world=w,
+                    split="collect",
+                    source=source,
+                    collection="observation-dagger-v1",
+                    episodes=episode_numbers(cfg, "collect", seed, offset, 80),
+                    offset=offset,
+                    steps=1200,
+                    counts=[32, 20, 16, 12],
+                    detect=1e-3,
+                    pair_window=16,
+                    demo=demo,
+                    teacher_actions=int(90000 * demo),
+                    motion_wander=[False, True] * 40,
+                    case_counts=[60000, 10000, 10000, 10000],
+                    samples=90000,
+                    sha256=f"{w}-{i}",
+                )
+            )
+        identity = dict(
+            **common,
+            study="circuit-development",
+            original=source,
+            reference="original",
+            warm_start=cards[-1]["vectors"] if i else None,
+            data=[m["sha256"] for m in inputs],
+            samples=180000 * (i + 1),
+            refresh_every=48,
+            fit=asdict(
+                Fit(
+                    lr=lr,
+                    seed=6202,
+                    chemical_factor=1,
+                    pair_weight=1,
+                    visible_kl=128,
+                    turn_scale="initial",
+                    visible_huber=1,
+                )
+            ),
+        )
+        cards.append(
+            dict(identity=identity, step=96, checkpoint=f"c{i}", vectors=f"v{i}", dynamics=f"d{i}")
+        )
+    proof = module.check_rounds(circuit, cards, inputs)
+    assert proof["updates"] == 384 and proof["samples"] == 720000
+    assert proof["rounds"][-1]["vectors"] == "v3"
+    with pytest.raises(ValueError, match="four students"):
+        module.check_rounds(circuit, cards[1:], inputs[2:])
+    for item, key, value in (
+        (cards[0], "step", 48),
+        (cards[2]["identity"], "warm_start", "other"),
+        (cards[3]["identity"]["fit"], "seed", 6201),
+        (cards[1]["identity"], "data", [m["sha256"] for m in inputs[2:4]]),
+        (inputs[1], "world", "wind"),
+        (inputs[3], "source", "original"),
+        (inputs[4], "demo", 0.5),
+        (inputs[6], "teacher_actions", 1),
+        (inputs[7], "episodes", inputs[5]["episodes"]),
+        (inputs[2], "motion_wander", [True, False] * 40),
+    ):
+        saved = item[key]
+        item[key] = value
+        with pytest.raises(ValueError, match="round"):
+            module.check_rounds(circuit, cards, inputs)
+        item[key] = saved
 
 
 def test_paired_retention_requires_every_world_and_both_conditions():

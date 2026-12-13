@@ -19,7 +19,6 @@ from scripts.v3.circuit_audit import REGISTRY
 from scripts.v3.circuit_io import read, write_new
 from scripts.v3.gru_mechanism import ARMS, DEV, OFFSETS, ONSET, RELEASE, SAMPLE, N, grid
 
-TICKS = (RELEASE - ONSET) // SAMPLE
 CONDITIONS = ("occlusion", "normal")
 TARGETS = ("distance", "bearing_sine", "closing", "outward")
 INPUTS = {"code": 298, "one": 35, "gru": 35, "dn": 10}
@@ -288,10 +287,26 @@ def action_summary(s):
     return result
 
 
+def history_shift(samples):
+    """Post-hoc split of native minus rest-initialized output into offset and variation."""
+    live = samples["live"]
+    require(live.any(), "no observations")
+    delta = samples["gru_action"][live].astype(np.float64) - samples["one_action"][live]
+    result = {"steps": int(live.sum())}
+    for name, x in zip(("speed", "turn"), delta.T, strict=True):
+        ms = float(x @ x / len(x))
+        bias = float(x.mean())
+        result[name] = dict(
+            mean=bias, rms=ms**0.5, sd=float(x.std()), bias_fraction=bias**2 / ms if ms else None
+        )
+    return result
+
+
 def make_report(root, revision):
     manifests = {}
     audit = []
     actions = {}
+    shifts = {}
     probes = {}
     behavior = {}
     frozen = {}
@@ -333,6 +348,7 @@ def make_report(root, revision):
                 both = {k: np.concatenate([x[k][section] for x in columns]) for k in columns[0]}
                 probes[model, case].append(decode(both))
                 actions[f"{model}/{case}/{seed}"] = action_summary(both)
+                shifts[f"{model}/{case}/{seed}"] = history_shift(both)
         for case in CONDITIONS:
             for motion in ("both", *MOTIONS):
                 subsets = {
@@ -360,6 +376,7 @@ def make_report(root, revision):
         behavior=behavior,
         decoded=decoded,
         actions=actions,
+        exploratory_history_shift=shifts,
         audit=audit,
     )
 

@@ -153,3 +153,18 @@ def test_range_comparison_uses_live_aligned_pre_action_samples():
     assert r["far_all"]["steps"] == 1
     assert r["follow_all"]["steps"] == 1
     assert r["far_closing"] == {"steps": 0, "episodes": 0}
+
+
+def test_history_shift_separates_baseline_and_timing():
+    from scripts.v3.gru_report import history_shift
+
+    one = np.ones((1, 3, 2))
+    sample = dict(
+        live=np.array([[True, True, False]]),
+        one_action=one,
+        gru_action=one + np.array([[[0.5, 1], [0.5, -1], [99, 99]]]),
+    )
+    measured = history_shift(sample)
+    assert measured["steps"] == 2
+    assert measured["speed"]["bias_fraction"] == 1.0
+    assert measured["turn"]["bias_fraction"] == 0.0

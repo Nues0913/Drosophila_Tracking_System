@@ -76,3 +76,19 @@ def test_reset_discards_preceding_episode_history():
     out = timing.timed_commands(Policy(), x, torch.zeros_like(x[0]), x.clone(), x + 1, x * 2, ready)
     assert torch.equal(out[:, 1], x[:, 1])
     assert torch.equal(out[6, 0, 0], 2 * x[6, 0, 0])
+
+
+def test_moment_check_catches_wrong_clamp_or_variation():
+    from scripts.v3.gru_timing_report import validate_command
+
+    row = dict(
+        intervention="fixed20",
+        window_live_steps=50,
+        speed_sum=10.0,
+        speed_sq_sum=2.0,
+        turn_abs_sum=0.0,
+    )
+    validate_command(row)
+    for field, bad in (("speed_sum", 8.0), ("speed_sq_sum", 2.01), ("turn_abs_sum", -1.0)):
+        with pytest.raises(ValueError):
+            validate_command({**row, field: bad})

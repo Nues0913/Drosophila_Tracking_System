@@ -11,7 +11,48 @@ from scripts.v3.circuit_audit import REGISTRY
 from scripts.v3.circuit_exchange import closed_loop, identity
 from scripts.v3.circuit_factor import CONDITIONS, apply_arm, load_study
 from scripts.v3.circuit_fit import restore_vectors
+from scripts.v3.circuit_ppo import ALGORITHM, SPEED_GROUP, SPEED_STUDY, parameters
 from scripts.v3.circuit_world import settings
+
+
+def matched_pair(card, control):
+    """Accept only the declared endpoint and its exact fixed-readout control."""
+    info, fixed = card["identity"], control["identity"]
+    if (
+        control["vectors"] != info["control"]
+        or control["checkpoint"] != info["control_checkpoint"]
+        or fixed["data"] != info["data"]
+        or control["step"] != card["step"]
+        or not control["audit"]["neutral"]["eligible"]
+        or control["replay"]["restoration_error"] != 0
+    ):
+        raise ValueError("unmatched comparison")
+    if "algorithm" not in info:
+        if "algorithm" in fixed or card["step"] != 96 or not card["sampler_matched"]:
+            raise ValueError("unmatched fourth-round training")
+        return
+    if (
+        info["algorithm"] != SPEED_STUDY
+        or info["extra"] != SPEED_GROUP
+        or fixed["algorithm"] != ALGORITHM
+        or fixed["revision"] != info["control_revision"]
+        or any(
+            info[k] != v for k, v in fixed.items() if k not in ("revision", "algorithm", "study")
+        )
+        or info["config"] != parameters(256, 306)
+        or info["kl_reference"] != {"mode": "vo2", "dynamics": info["initial"]}
+        or card["step"] != info["config"]["updates"]
+        or card["factor_replay"]["restoration_error"] != 0
+        or any(
+            row["env_steps"] != info["config"]["total_env_steps"]
+            or row["actor_steps"] <= 0
+            or not row["privilege_check"]["privileged_removed"]
+            or row["privilege_check"]["action_error"] != 0
+            or row["stage1_replay"]["restoration_error"] != 0
+            for row in (control, card)
+        )
+    ):
+        raise ValueError("unmatched recurrent PPO experiment")
 
 
 @torch.no_grad()
@@ -29,14 +70,7 @@ def run(args):
     control = restore_vectors(circuits["control"], args.control)
     info = card["identity"]
     name = info["extra"]
-    if (
-        card["step"] != 96
-        or not card["sampler_matched"]
-        or control["vectors"] != info["control"]
-        or control["checkpoint"] != info["control_checkpoint"]
-        or control["identity"]["data"] != info["data"]
-    ):
-        raise ValueError("unmatched comparison")
+    matched_pair(card, control)
     for key in CONDITIONS:
         p = circuits[key].policy
         apply_arm(p, name, original, updated, key)
@@ -66,7 +100,12 @@ def run(args):
         start,
         restore,
         card["vectors"],
-        dict(extra=name, control=control["vectors"], parent_restored=True),
+        dict(
+            extra=name,
+            control=control["vectors"],
+            algorithm=info.get("algorithm"),
+            parent_restored=True,
+        ),
     )
 
 

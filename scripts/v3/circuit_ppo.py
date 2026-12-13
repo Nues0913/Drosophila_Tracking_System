@@ -1,8 +1,9 @@
 """Recurrent PPO on registered MaleCNS trajectories. Development only.
 
 Use the original reward, GAE, four worlds, per-episode recurrent resets,
-teacher auxiliaries and asymmetric critic. Only the three circuit vectors
-may leave the trainer. Critic, optimizer and simulator live in checkpoint.pt.
+teacher auxiliaries and asymmetric critic. The primary study exports only
+three circuit vectors. A separate, non-deployable study additionally trains
+the two original speed weights. Critic and simulator stay in checkpoint.pt.
 """
 
 from __future__ import annotations
@@ -41,12 +42,23 @@ from flytrack_v3.stability import quiet
 
 from scripts.v3.circuit_audit import REGISTRY
 from scripts.v3.circuit_data import target, training_set
+from scripts.v3.circuit_factor import (
+    EXTRAS,
+    STUDY,
+    AdditionalGroup,
+    checkpoint,
+    load_study_from_start,
+    replay_arms,
+    values,
+)
 from scripts.v3.circuit_fit import restore_vectors, rollback
 from scripts.v3.circuit_gate import qualification
 from scripts.v3.circuit_io import save_state, write_new
 from scripts.v3.circuit_world import DEV
 
 ALGORITHM = "circuit-recurrent-ppo"
+SPEED_STUDY = "circuit-ppo-speed-comparison"
+SPEED_GROUP = "readout.speed_weight"
 CONFIG = CONFIG_DIR / "ppo.yaml"
 RECIPE = CONFIG_DIR / "a3_v15.yaml"
 
@@ -92,14 +104,17 @@ def parameters(envs, updates, epochs=4, minibatches=8, actor_lr=3e-4):
     return cfg
 
 
-def separate(p, teacher, critic, optimizer):
+def separate(p, teacher, critic, optimizer, *, speed_study=False):
     """Reject aliasing and externally trainable actor parameters."""
     ids = {id(x) for x in p.parameters()}
-    expected = {id(x) for name, x in p.named_parameters() if name in PLASTIC}
+    names = (*PLASTIC, SPEED_GROUP) if speed_study else PLASTIC
+    expected = {id(x) for name, x in p.named_parameters() if name in names}
     learned = {id(x) for x in p.parameters() if x.requires_grad}
     received = {id(x) for g in optimizer.param_groups for x in g["params"]}
     if (
-        len(expected) != 3
+        len(expected) != len(names)
+        or speed_study
+        and p.readout.speed_weight.shape != (2,)
         or expected != learned
         or learned != received
         or any(x.requires_grad for x in teacher.parameters())
@@ -119,7 +134,7 @@ def anchor_identity(mode, variant, parent, student):
 
 
 def restrict(learner):
-    """The three V3 parameter groups and bounds apply at every PPO minibatch."""
+    """Apply the registered bounds at every PPO minibatch."""
     p = learner.p
     p.core.gain_theta.register_hook(lambda grad: grad.index_fill(0, p.core.plastic_index, 0.0))
     learner.optimizer.register_step_post_hook(lambda *_: learner.project())
@@ -201,10 +216,14 @@ def check_history(history, cfg, step):
 
 def verify_checkpoint(saved, record, identity):
     step = saved["step"]
+    speed = identity["algorithm"] == SPEED_STUDY
+    names = {*PLASTIC, SPEED_GROUP} if speed else set(PLASTIC)
     if (
         saved["identity"] != identity
         or record["identity"] != identity
-        or identity["algorithm"] != ALGORITHM
+        or identity["algorithm"] not in (ALGORITHM, SPEED_STUDY)
+        or identity["study"] != (STUDY if speed else "circuit-development")
+        or set(saved["weights"]) != names
         or record["step"] != step
         or fingerprint(saved["weights"]) != record["dynamics"]
         or not record["audit"]["neutral"]["eligible"]
@@ -212,6 +231,17 @@ def verify_checkpoint(saved, record, identity):
         raise ValueError("mismatched PPO provenance")
     cfg = identity["config"]
     actor, critic = check_history(saved["history"], cfg, step)
+    if speed and (
+        identity["extra"] != SPEED_GROUP
+        or not actor
+        or saved["weights"][SPEED_GROUP].shape != (2,)
+        or record["factor_replay"]["restoration_error"] != 0
+        or record["audit"]["frozen_after_factor_removal"] != identity["frozen"]
+        or record["audit"]["neutral"]["dynamics"] == identity["original"]
+        or record["audit"]["neutral"]["dynamics"]
+        != fingerprint({k: saved["weights"][k] for k in PLASTIC})
+    ):
+        raise ValueError("invalid single-factor PPO checkpoint")
     for key, n in (("optimizer", actor), ("critic_optimizer", critic)):
         states = saved[key]["state"]
         groups = saved[key]["param_groups"]
@@ -237,6 +267,68 @@ def verify_checkpoint(saved, record, identity):
     ):
         raise ValueError("inconsistent PPO rollout or counters")
     return actor, critic
+
+
+def speed_identity(ordinary, control, warmup):
+    """Require a completed fixed-readout control and its exact critic-only fork."""
+    base = control["identity"]
+    cfg = ordinary["config"]
+    if (
+        ordinary["study"] != "circuit-development"
+        or ordinary["algorithm"] != ALGORITHM
+        or ordinary["variant"] != "VO2"
+        or ordinary["seed"] != 1
+        or ordinary["kl_reference"]["mode"] != "vo2"
+        or not ordinary["retention"]["gate"]["eligible"]
+        or cfg != parameters(256, 306)
+        or base != dict(ordinary, revision=base["revision"])
+        or warmup["identity"] != base
+        or warmup["step"] != cfg["warmup"]["critic_only_updates"]
+        or warmup["actor_steps"] != 0
+        or warmup["dynamics"] != ordinary["original"]
+        or control["step"] != cfg["updates"]
+        or control["actor_steps"] <= 0
+        or control["dynamics"] == ordinary["original"]
+        or any(
+            not c["audit"]["neutral"]["eligible"]
+            or not c["privilege_check"]["privileged_removed"]
+            or c["privilege_check"]["action_error"] != 0
+            or c["replay"]["restoration_error"] != 0
+            or c["stage1_replay"]["restoration_error"] != 0
+            for c in (control, warmup)
+        )
+    ):
+        raise ValueError("unmatched PPO speed control or warmup")
+    return dict(
+        ordinary,
+        study=STUDY,
+        algorithm=SPEED_STUDY,
+        initial=ordinary["kl_reference"]["dynamics"],
+        extra=SPEED_GROUP,
+        extra_lr=cfg["actor_lr"] * EXTRAS[SPEED_GROUP][1],
+        radius=EXTRAS[SPEED_GROUP][2],
+        control=control["vectors"],
+        control_checkpoint=control["checkpoint"],
+        control_revision=base["revision"],
+        warmup_checkpoint=warmup["checkpoint"],
+    )
+
+
+def matched_control(circuit, paths, ordinary):
+    """Check optimizer counters, both files and the entire common history."""
+    final, fork = paths
+    control = restore_vectors(circuit, final)
+    warmup = restore_vectors(circuit, fork)
+    identity = speed_identity(ordinary, control, warmup)
+    saved = checkpoint(final, control)
+    verify_checkpoint(saved, control, control["identity"])
+    prefix = saved["history"][: warmup["step"]]
+    del saved
+    state = checkpoint(fork, warmup)
+    verify_checkpoint(state, warmup, control["identity"])
+    if state["history"] != prefix or state["optimizer"]["state"]:
+        raise ValueError("not the control's critic-only fork")
+    return identity, warmup, state
 
 
 def learn(learner, critic, critic_optimizer, collector, gen, cfg, u):
@@ -320,8 +412,15 @@ def run(args):
         max_delta=args.max_delta,
         pair_weight=0,
     )
-    learner = Plasticity(circuit, config)
+    speed = args.speed_control is not None
+    if speed and (args.parent != "VO2" or args.anchor != "vo2" or args.every != 48):
+        raise ValueError("speed comparison requires VO2 and the paired cadence")
+    learner = (
+        AdditionalGroup(circuit, config, SPEED_GROUP) if speed else Plasticity(circuit, config)
+    )
     p = learner.p
+    if speed:
+        factor_origin = values(p, SPEED_GROUP)
     source = restore_vectors(circuit, args.start)
     stage1 = source["identity"]
     if (
@@ -361,7 +460,7 @@ def run(args):
     restrict(learner)
     critic = Critic(CRITIC_FEATURES, cfg["critic_hidden"]).to(device)
     critic_optimizer = torch.optim.Adam(critic.parameters(), lr=cfg["critic_lr"])
-    separate(p, teacher, critic, learner.optimizer)
+    separate(p, teacher, critic, learner.optimizer, speed_study=speed)
     generator = torch.Generator().manual_seed(seed ^ 0x0BB0)
     data, probes = training_set(circuit, args.probes, device)
     if set(m["world"] for m in probes) != {"v1compat", "wind"} or any(
@@ -396,16 +495,28 @@ def run(args):
     collector = PPOCollector(p, teacher, cfg, seed, device)
     history = []
     elapsed = 0.0
+    if speed:
+        identity, record, saved = matched_control(build(), args.speed_control, identity)
+        prefix = saved["history"]
+        if args.resume:
+            del saved
     if args.resume:
-        record = restore_vectors(circuit, args.resume)
-        path = args.resume / "checkpoint.pt"
-        if file_sha256(path) != record["checkpoint"]:
-            raise ValueError("wrong PPO checkpoint digest")
-        saved = torch.load(path, map_location="cpu", weights_only=True)
+        if speed:
+            record, _, _ = load_study_from_start(circuit, origin, args.resume)
+        else:
+            record = restore_vectors(circuit, args.resume)
+        saved = checkpoint(args.resume, record)
         verify_checkpoint(saved, record, identity)
+        if speed and saved["history"][: len(prefix)] != prefix:
+            raise ValueError("resumed PPO has a different warmup")
+    if args.resume or speed:
         critic.load_state_dict(saved["critic"])
         critic_optimizer.load_state_dict(saved["critic_optimizer"])
-        learner.optimizer.load_state_dict(saved["optimizer"])
+        # The fork has no actor moments. Its three parameter groups must not
+        # overwrite the new fourth group's rate. The schedule sets all rates.
+        fork = speed and not args.resume
+        if not fork:
+            learner.optimizer.load_state_dict(saved["optimizer"])
         learner.step = saved["step"]
         history = saved["history"]
         elapsed = record["fit_seconds"]
@@ -416,7 +527,16 @@ def run(args):
         collector.teacher_initial = saved["teacher_rest"].to(device).expand(cfg["rows"], -1).clone()
         if learner.step >= budget:
             raise ValueError("no additional PPO updates")
-        if learner.audit() != {k: v for k, v in record["audit"].items() if k != "neutral"}:
+        if fork:
+            weight = learner.params[SPEED_GROUP]
+            weight.requires_grad_(False)
+            try:
+                audit = Plasticity.audit(learner)
+            finally:
+                weight.requires_grad_(True)
+        else:
+            audit = learner.audit()
+        if audit != {k: v for k, v in record["audit"].items() if k != "neutral"}:
             raise ValueError("changed actor audit")
         del saved
     if device.type == "cuda":
@@ -450,7 +570,7 @@ def run(args):
             or frozen_fingerprint(teacher) != identity["frozen"]
         ):
             raise ValueError("optimizer or teacher mismatch")
-        separate(p, teacher, critic, learner.optimizer)
+        separate(p, teacher, critic, learner.optimizer, speed_study=speed)
         summary = learner.audit()
         summary["neutral"] = quiet(circuit)
         if not summary["neutral"]["eligible"]:
@@ -459,9 +579,11 @@ def run(args):
         rest = p.initial_central_state(1, device).cpu()
         test = rollback(circuit, origin, data, config, labels, weights)
         within = rollback(circuit, stage1_weights, data, config, labels, weights)
+        if speed:
+            factor_replay = replay_arms(learner, data, labels, factor_origin)
         p.restore_rest_state(rest)
-        update = changes(p)
-        checkpoint = dict(
+        update = values(p, SPEED_GROUP) if speed else changes(p)
+        state = dict(
             identity=identity,
             step=until,
             weights=update,
@@ -492,9 +614,11 @@ def run(args):
             fit_seconds=elapsed,
             peak_allocated_mib=peak,
         )
-        verify_checkpoint(checkpoint, card, identity)
+        if speed:
+            card["factor_replay"] = factor_replay
+        verify_checkpoint(state, card, identity)
         vector_sha = save_state(folder / "vectors.pt", update)
-        digest = save_state(folder / "checkpoint.pt", checkpoint)
+        digest = save_state(folder / "checkpoint.pt", state)
         card.update(vectors=vector_sha, checkpoint=digest)
         sha = write_new(folder / "model_card.json", card)
         print(
@@ -519,6 +643,13 @@ if __name__ == "__main__":
     parser.add_argument("--baseline", type=Path, nargs="+")
     parser.add_argument("--candidate", type=Path, nargs="+")
     parser.add_argument("--resume", type=Path)
+    parser.add_argument(
+        "--speed-control",
+        type=Path,
+        nargs=2,
+        metavar=("CONTROL_306", "WARMUP_20"),
+        help="Research only. Fork the paired warmup and learn the two Eq. 10 weights.",
+    )
     parser.add_argument("--revision", required=True)
     parser.add_argument("--parent", choices=PRIMARY + STRUCTURAL, default="VO2")
     parser.add_argument("--anchor", choices=("stage1", "vo2"), default="stage1")

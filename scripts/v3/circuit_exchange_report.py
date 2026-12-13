@@ -143,6 +143,7 @@ def report(paths):
                 "vectors",
                 "arms",
                 "extra",
+                "algorithm",
                 "capacity",
                 "parent",
                 "control",

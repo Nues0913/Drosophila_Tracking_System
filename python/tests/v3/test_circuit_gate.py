@@ -24,7 +24,7 @@ def result():
             parent="parent",
             dynamics="base",
         ),
-        after=dict(variant="VO3", dynamics="fit"),
+        after=dict(variant="VO3", parent_variant="VO2", dynamics="fit"),
         worlds={
             key: dict(motions=dict.fromkeys(MOTIONS), before=counts(), after=counts())
             for key in WORLDS
@@ -65,12 +65,20 @@ def test_pool_excludes_occlusion_and_includes_conflict():
         retention(data)
 
 
-def test_wrong_checkpoint_or_absent_occlusion_cannot_unlock_ppo(monkeypatch):
+@pytest.mark.parametrize("parent", ["VO2", "RW2", "ER2"])
+def test_wrong_checkpoint_or_absent_occlusion_cannot_unlock_ppo(monkeypatch, parent):
     data = result()
+    data["before"].update(variant=parent, parent_variant=parent)
+    data["after"].update(variant=parent[:-1] + "3", parent_variant=parent)
     monkeypatch.setattr(module, "compare", lambda *_: data)
-    circuit = SimpleNamespace(parent_digest="parent", initial_dynamics="base")
+    circuit = SimpleNamespace(
+        parent_digest="parent",
+        initial_dynamics="base",
+        policy=SimpleNamespace(variant=parent),
+        structural_control=parent in ("RW2", "ER2"),
+    )
     card = dict(
-        identity=dict(variant="VO2", seed=1, frozen="frozen"),
+        identity=dict(variant=parent, seed=1, frozen="frozen"),
         vectors="vector",
         dynamics="fit",
         audit=dict(
@@ -97,6 +105,15 @@ def test_wrong_checkpoint_or_absent_occlusion_cannot_unlock_ppo(monkeypatch):
         ),
     )
     assert qualification(circuit, card, [], [])["gate"]["eligible"]
+    other = "RW2" if parent != "RW2" else "VO2"
+    data["after"]["parent_variant"] = other
+    with pytest.raises(ValueError):
+        qualification(circuit, card, [], [])
+    data["after"]["parent_variant"] = parent
+    circuit.structural_control = not circuit.structural_control
+    with pytest.raises(ValueError):
+        qualification(circuit, card, [], [])
+    circuit.structural_control = not circuit.structural_control
     with pytest.raises(ValueError):
         qualification(circuit, {**card, "dynamics": "other"}, [], [])
     card["replay"]["strata"]["occluded"]["restoration_error"] = 0.001

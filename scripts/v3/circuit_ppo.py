@@ -130,7 +130,9 @@ def anchor_identity(mode, variant, parent, student):
         return dict(mode=mode, dynamics=student)
     if mode == "vo2" and variant == "VO2" and parent != student:
         return dict(mode=mode, dynamics=parent)
-    raise ValueError("expected an independent VO2 reference or Stage 1")
+    if mode == "structural-parent" and variant in STRUCTURAL and parent != student:
+        return dict(mode=mode, variant=variant, dynamics=parent)
+    raise ValueError("expected the matching original graph or Stage 1")
 
 
 def restrict(learner):
@@ -434,9 +436,9 @@ def run(args):
     ):
         raise ValueError("require a signed, long-sequence Stage 1 actor")
     retention = None
-    if args.parent == "VO2":
+    if args.parent == "VO2" or args.anchor == "structural-parent":
         if not args.baseline or not args.candidate:
-            raise ValueError("VO2 PPO requires paired Stage 1 development archives")
+            raise ValueError("original-graph PPO requires paired Stage 1 development archives")
         evidence = qualification(circuit, source, args.baseline, args.candidate)
         if not evidence["gate"]["eligible"]:
             raise ValueError(f"rejected before PPO: {evidence['gate']}")
@@ -652,7 +654,9 @@ if __name__ == "__main__":
     )
     parser.add_argument("--revision", required=True)
     parser.add_argument("--parent", choices=PRIMARY + STRUCTURAL, default="VO2")
-    parser.add_argument("--anchor", choices=("stage1", "vo2"), default="stage1")
+    parser.add_argument(
+        "--anchor", choices=("stage1", "vo2", "structural-parent"), default="stage1"
+    )
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cuda")
     for name, val in (
         ("seed", 1),

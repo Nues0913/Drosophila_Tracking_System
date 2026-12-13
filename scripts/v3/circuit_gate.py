@@ -1,4 +1,4 @@
-"""Stage 1 retention check before spending development compute on VO2 PPO.
+"""Stage 1 retention check against the unmodified member of each graph family.
 
 Read the original paired episode files, never a hand-entered success table.
 This test is not a selection rule for the final, held-out experiments.
@@ -7,7 +7,7 @@ This test is not a selection rule for the final, held-out experiments.
 import argparse
 from pathlib import Path
 
-from flytrack_v3.circuit import load_circuit
+from flytrack_v3.circuit import STRUCTURAL, load_circuit
 
 from scripts.v3.circuit_audit import REGISTRY
 from scripts.v3.circuit_compare import CONDITIONS, compare
@@ -52,17 +52,21 @@ def retention(report):
 
 def qualification(circuit, card, baseline, candidate):
     report = compare(baseline, candidate)
+    parent = circuit.policy.variant
     identity = card["identity"]
     first = report["before"]
     final = report["after"]
     neutral = card["audit"]["neutral"]
     probe = card["replay"]
     if (
-        identity["variant"] != "VO2"
+        parent not in ("VO2", *STRUCTURAL)
+        or circuit.structural_control != (parent in STRUCTURAL)
+        or identity["variant"] != parent
         or identity.get("algorithm")
-        or first["variant"] != "VO2"
-        or first["parent_variant"] != "VO2"
-        or final["variant"] != "VO3"
+        or first["variant"] != parent
+        or first["parent_variant"] != parent
+        or final["parent_variant"] != parent
+        or final["variant"] != parent[:-1] + "3"
         or (first["n"], first["offset"]) != (64, 1000)
         or first["seed"] != identity["seed"]
         or first["parent"] != circuit.parent_digest
@@ -104,8 +108,11 @@ if __name__ == "__main__":
     for name in ("models", "vectors", "out"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--parent", choices=("VO2", *STRUCTURAL), default="VO2")
     args = parser.parse_args()
-    circuit = load_circuit(args.models, REGISTRY, "VO2", args.seed)
+    circuit = load_circuit(
+        args.models, REGISTRY, args.parent, args.seed, structural_control=args.parent in STRUCTURAL
+    )
     card = restore_vectors(circuit, args.vectors)
     record = qualification(circuit, card, args.baseline, args.candidate)
     print("STAGE1", write_new(args.out, record), record["gate"])

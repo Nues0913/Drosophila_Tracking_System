@@ -39,6 +39,16 @@ def test_vo2_kl_anchor_is_not_the_actor_or_the_rollback_baseline():
         anchor_identity("unregistered", "VO2", parent, start)
 
 
+@pytest.mark.parametrize("variant", ["RW2", "ER2"])
+def test_structural_controls_use_their_own_unmodified_graph(variant):
+    assert anchor_identity("structural-parent", variant, "original", "student") == dict(
+        mode="structural-parent", variant=variant, dynamics="original"
+    )
+    for graph, start in [(variant, "original"), ("VO2", "student"), ("V2", "student")]:
+        with pytest.raises(ValueError):
+            anchor_identity("structural-parent", graph, "original", start)
+
+
 def test_paper_warmup_and_development_budget():
     cfg = parameters(40, 48)
     assert cfg["total_env_steps"] == 245760

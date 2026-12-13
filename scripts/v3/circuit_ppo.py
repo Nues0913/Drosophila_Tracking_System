@@ -38,6 +38,7 @@ from flytrack_v3.circuit import (
 )
 from flytrack_v3.ordered import OrderedInference
 from flytrack_v3.plasticity import Fit, Plasticity
+from flytrack_v3.ppo_likelihood import applied_spec, check_shares, collect_applied, update_applied
 from flytrack_v3.ppo_reward import approach_spec, collect_with_cost
 from flytrack_v3.stability import quiet
 
@@ -200,6 +201,9 @@ def check_history(history, cfg, step):
     shaped = "approach_cost" in cfg
     if shaped and cfg["approach_cost"] != approach_spec():
         raise ValueError("unregistered approach cost")
+    applied = "applied_ratio" in cfg
+    if applied and (shaped or cfg["applied_ratio"] != applied_spec()):
+        raise ValueError("unregistered action likelihood or mixed comparisons")
     cost_fields = {
         "approach_cost_mean",
         "approach_cost_peak",
@@ -208,6 +212,7 @@ def check_history(history, cfg, step):
     }
     actor = critic = 0
     for u, row in enumerate(history):
+        check_shares(row, applied)
         if cost_fields.intersection(row) != (cost_fields if shaped else set()):
             raise ValueError("reward history and PPO configuration disagree")
         if shaped and (
@@ -254,6 +259,8 @@ def verify_checkpoint(saved, record, identity):
     ):
         raise ValueError("mismatched PPO provenance")
     cfg = identity["config"]
+    if speed and "applied_ratio" in cfg:
+        raise ValueError("action likelihood requires a frozen readout")
     actor, critic = check_history(saved["history"], cfg, step)
     if speed and (
         identity["extra"] != SPEED_GROUP
@@ -361,7 +368,12 @@ def learn(learner, critic, critic_optimizer, collector, gen, cfg, u):
         group["lr"] = plan.actor_lr * group["relative_rate"]
     for group in critic_optimizer.param_groups:
         group["lr"] = plan.critic_lr
-    if "approach_cost" in cfg:
+    ratio = None
+    if "applied_ratio" in cfg:
+        rollout, collected, ratio = collect_applied(
+            collector, cfg["rollout_steps"], kickstart=steps_teacher(plan)
+        )
+    elif "approach_cost" in cfg:
         rollout, collected = collect_with_cost(
             collector, cfg["rollout_steps"], kickstart=steps_teacher(plan)
         )
@@ -371,7 +383,9 @@ def learn(learner, critic, critic_optimizer, collector, gen, cfg, u):
         )
     speed = cfg["occlusion_speed"]
     turn = cfg["occlusion_turn"]
-    metrics = ppo_update(
+    applied = ratio is not None and plan.actor_on
+    update = update_applied if applied else ppo_update
+    metrics = update(
         learner.p,
         critic,
         learner.optimizer,
@@ -389,6 +403,7 @@ def learn(learner, critic, critic_optimizer, collector, gen, cfg, u):
         speed_trains_readout=False,
         speed_groups=tuple(speed["groups"]),
         turn_groups=tuple(turn["groups"]),
+        **({"action_log_ratio": ratio} if applied else {}),
     )
     row = dict(
         update=u + 1,
@@ -412,11 +427,13 @@ def check_kl(history, cfg):
 
 
 def configure_reward(cfg, args):
-    """Keep the paired readout experiment and the reward experiment disjoint."""
-    if not args.approach_cost:
+    """Keep the readout, reward and applied-action experiments disjoint."""
+    applied = getattr(args, "applied_ratio", False)
+    if not args.approach_cost and not applied:
         return cfg
     if (
         args.speed_control is not None
+        or (applied and args.approach_cost)
         or args.parent != "VO2"
         or args.seed not in (1, 2)
         or args.anchor != "vo2"
@@ -424,7 +441,9 @@ def configure_reward(cfg, args):
         or (args.offset, args.every) != (0, 48)
         or (args.chemical_factor, args.tau_factor, args.max_delta) != (1, 1, 0.25)
     ):
-        raise ValueError("approach cost requires the matched fixed-readout VO2 recipe")
+        raise ValueError("choose one comparison on the matched fixed-readout VO2 recipe")
+    if applied:
+        return dict(cfg, applied_ratio=applied_spec())
     return dict(cfg, approach_cost=approach_spec())
 
 
@@ -437,11 +456,15 @@ def structural_recipe(cfg, args, main):
     matched = dict(cfg)
     if "approach_cost" in source["config"]:
         matched["approach_cost"] = approach_spec()
+    if "applied_ratio" in source["config"]:
+        matched["applied_ratio"] = applied_spec()
     if (
         args.parent not in STRUCTURAL
         or args.anchor != "structural-parent"
         or args.speed_control is not None
         or (args.approach_cost and "approach_cost" not in matched)
+        or (getattr(args, "applied_ratio", False) and "applied_ratio" not in matched)
+        or ("approach_cost" in matched and "applied_ratio" in matched)
         or source["study"] != "circuit-development"
         or source["algorithm"] != ALGORITHM
         or source["variant"] != "VO2"
@@ -761,7 +784,12 @@ if __name__ == "__main__":
     parser.add_argument(
         "--match-main",
         type=Path,
-        help="With --anchor structural-parent, inherit the matched VO2 run's training reward.",
+        help="With --anchor structural-parent, inherit the VO2 reward and action likelihood.",
+    )
+    parser.add_argument(
+        "--applied-ratio",
+        action="store_true",
+        help="Score the applied motion in the training loss. Keep the original reward.",
     )
     parser.add_argument(
         "--approach-cost",

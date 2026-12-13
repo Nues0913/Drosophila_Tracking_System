@@ -12,6 +12,7 @@ from flytrack_v2.train.config import scenario_rows
 from flytrack_v2.train.ppo import CRITIC_FEATURES, Critic, schedule
 from flytrack_v3.circuit import PLASTIC
 from flytrack_v3.plasticity import Fit
+from flytrack_v3.ppo_likelihood import applied_spec
 from flytrack_v3.ppo_reward import approach_cost, approach_spec, collect_with_cost
 from torch import nn
 
@@ -105,6 +106,53 @@ def test_cost_preserves_reset_boundaries_and_only_replaces_rewards():
     with pytest.raises(AssertionError):
         collect_with_cost(collector, 2, kickstart=False)
     assert collector.worlds is original
+
+
+def test_applied_ratios_are_disjoint_from_cost_and_speed_trials():
+    args = SimpleNamespace(
+        parent="VO2",
+        seed=1,
+        applied_ratio=True,
+        approach_cost=False,
+        speed_control=None,
+        anchor="vo2",
+        offset=0,
+        every=48,
+        chemical_factor=1,
+        tau_factor=1,
+        max_delta=0.25,
+    )
+    cfg = parameters(256, 306)
+    matched = configure_reward(cfg, args)
+    assert matched == dict(cfg, applied_ratio=applied_spec())
+    assert "applied_ratio" not in cfg
+    for edit in (dict(approach_cost=True), dict(speed_control=("a", "b")), dict(every=24)):
+        with pytest.raises(ValueError):
+            configure_reward(cfg, SimpleNamespace(**{**vars(args), **edit}))
+    plan = schedule(0, cfg)
+    entry = dict(
+        update=1,
+        actor_lr=plan.actor_lr,
+        critic_lr=plan.critic_lr,
+        kick_lambda=plan.kick_lambda,
+        env_steps=32768,
+        epochs_run=4,
+        speed_limited_share=0.5,
+        turn_limited_share=0.75,
+        either_limited_share=0.9,
+        both_limited_share=0.35,
+        disabled_share=0.05,
+    )
+    assert check_history([entry], matched, 1) == (0, 32)
+    for bad in (
+        cfg,
+        dict(matched, approach_cost=approach_spec()),
+        dict(matched, applied_ratio=dict(applied_spec(), speed_max=0.6)),
+    ):
+        with pytest.raises(ValueError):
+            check_history([entry], bad, 1)
+    with pytest.raises(ValueError):
+        check_history([dict(entry, both_limited_share=0)], matched, 1)
 
 
 def test_cost_requires_a_separate_critic_history_and_frozen_readout():
@@ -288,6 +336,16 @@ def test_matched_controls_cannot_change_the_main_reward_or_seed(variant):
         stage1_replay=dict(restoration_error=0.0),
     )
     assert structural_recipe(cfg, args, card) == cfg
+    args.applied_ratio = True
+    with pytest.raises(ValueError):
+        structural_recipe(cfg, args, card)
+    args.applied_ratio = False
+    identity["config"]["applied_ratio"] = applied_spec()
+    assert structural_recipe(cfg, args, card) == dict(cfg, applied_ratio=applied_spec())
+    identity["config"]["approach_cost"] = approach_spec()
+    with pytest.raises(ValueError):
+        structural_recipe(cfg, args, card)
+    del identity["config"]["approach_cost"], identity["config"]["applied_ratio"]
     args.approach_cost = True
     with pytest.raises(ValueError):
         structural_recipe(cfg, args, card)

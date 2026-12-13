@@ -3,8 +3,9 @@
 import numpy as np
 import pytest
 from flytrack_core.contracts import file_sha256
+from flytrack_v3.world import WORLD_VERSION
 
-from scripts.v3.circuit_specificity import LESIONS, matched, summarize, verify_rows
+from scripts.v3.circuit_specificity import LESIONS, SEEDS, matched, summarize, verify_rows
 from scripts.v3.circuit_world import DEV
 
 
@@ -27,10 +28,27 @@ def example():
         for k in keys
         for i in [2, 3]
     ]
+    descriptions = {}
+    for lesion in LESIONS:
+        for i, key in enumerate((lesion, *matched(lesion))):
+            ids = [2 * i, 2 * i + 1]
+            if lesion.startswith("silence/"):
+                descriptions[key] = dict(cells=ids)
+            else:
+                descriptions[key] = dict(
+                    slots=ids,
+                    loop=dict(
+                        selected_seeds=list(SEEDS),
+                        distinct_controls=3,
+                        repeated_controls=0,
+                        missing_controls=0,
+                    ),
+                )
     meta = dict(
         n=2,
         first_episode=2,
         split="mechanism",
+        world_version=WORLD_VERSION,
         protocol=file_sha256(DEV),
         scenario="normal",
         seed=1,
@@ -40,9 +58,37 @@ def example():
         revision="revision",
         window_steps=[160, 760],
         onset_max_distance_m=0.0,
+        interventions=descriptions,
         effects={k: dict(intervention_fraction=2.5 / 600) for k in keys},
     )
     return rows, meta
+
+
+def test_old_world_cannot_supply_new_causal_evidence():
+    rows, meta = example()
+    del meta["world_version"]
+    with pytest.raises(ValueError, match="pairing"):
+        verify_rows(rows, meta)
+
+
+@pytest.mark.parametrize("lesion,field", [("silence/PFL3", "cells"), ("feedback/PFNa", "slots")])
+def test_three_seed_labels_require_three_distinct_physical_controls(lesion, field):
+    rows, meta = example()
+    descriptions = meta["interventions"]
+    first, second, third = matched(lesion)
+    descriptions[second][field] = descriptions[first][field][::-1]
+    with pytest.raises(ValueError, match="three distinct"):
+        verify_rows(rows, meta)
+    del descriptions[third]
+    with pytest.raises(ValueError, match="missing"):
+        verify_rows(rows, meta)
+
+
+def test_feedback_shortage_report_disqualifies_three_control_estimator():
+    rows, meta = example()
+    meta["interventions"]["feedback/PFNa"]["loop"]["missing_controls"] = 1
+    with pytest.raises(ValueError, match="incomplete feedback"):
+        verify_rows(rows, meta)
 
 
 def test_requires_matching_ids_clock_and_sham():

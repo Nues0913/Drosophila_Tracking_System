@@ -137,6 +137,34 @@ def test_probe_uses_fitting_statistics_and_ignores_padded_samples():
     assert old == decode(a)
 
 
+def test_probe_changes_only_training_labels_on_the_joint_live_mask(monkeypatch):
+    train, test, shuffle = split(4)
+    values = np.arange(8 * 6).reshape(8, 6)
+    live = np.ones_like(values, dtype=bool)
+    live[0, 2:] = False
+    live[3, 3:] = False
+    live[6, 4:] = False
+    sample = {name: values[..., None] for name in INPUTS}
+    sample.update({name: values for name in ("d", "bearing", "closing", "outward")})
+    calls = []
+
+    def probe(x, y, query):
+        calls.append((x, y, query))
+        return np.zeros((len(query), 4))
+
+    monkeypatch.setattr("scripts.v3.gru_report.ridge", probe)
+    result = decode(dict(sample, live=live), n=4)
+    use = live[train] & live[shuffle]
+    assert use.sum() < live[train].sum()
+    assert result["fit_steps"] == result["control_steps"] == use.sum()
+    assert result["held_steps"] == live[test].sum()
+    assert len(calls) == 2 * len(INPUTS)
+    for i, (x, y, query) in enumerate(calls):
+        np.testing.assert_array_equal(x[:, 0], values[train][use])
+        np.testing.assert_array_equal(y[:, 0], values[shuffle if i % 2 else train][use])
+        np.testing.assert_array_equal(query[:, 0], values[test][live[test]])
+
+
 def test_range_comparison_uses_live_aligned_pre_action_samples():
     actions = np.ones((1, 5, 2))
     a = dict(

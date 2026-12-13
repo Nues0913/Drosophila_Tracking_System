@@ -244,6 +244,8 @@ def decode(samples, n=N):
     )
     live = samples["live"]
     require(len(live) == 2 * n, "motions must have equal episode counts")
+    # Fix the feature rows and their normalization before changing label pairs.
+    use = live[train] & live[shuffle]
     mask = live[test]
     actual = y[test][mask].astype(np.float64)
     denom = ((actual - actual.mean(0)) ** 2).sum(0)
@@ -251,15 +253,15 @@ def decode(samples, n=N):
     scores = {}
     for name in INPUTS:
         x = samples[name]
+        design, query = x[train][use], x[test][mask]
         for label, indices in (("matched", train), ("shuffled", shuffle)):
-            use = live[train] & live[indices]
-            pred = ridge(x[train][use], y[indices][use], x[test][mask])
+            pred = ridge(design, y[indices][use], query)
             r2 = 1 - ((pred - actual) ** 2).sum(0) / denom
             scores[name + "_" + label] = dict(zip(TARGETS, r2.tolist(), strict=True))
     return dict(
         held_steps=int(mask.sum()),
-        fit_steps=int(live[train].sum()),
-        control_steps=int((live[train] & live[shuffle]).sum()),
+        fit_steps=int(use.sum()),
+        control_steps=int(use.sum()),
         scores=scores,
     )
 

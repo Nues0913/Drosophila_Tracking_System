@@ -1,9 +1,14 @@
 """Check the pre-encoder interventions and outcome-blind event selection."""
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 import torch
+from flytrack_v2.contracts import SensorContractV2
+from flytrack_v2.eval.runner import EPISODE_KEYS
 
+from scripts.v3 import cue_study
 from scripts.v3.cue_study import ARMS, START, STOP, alter, events, grid
 
 
@@ -66,6 +71,103 @@ def test_events_do_not_depend_on_outcome_and_censor_at_first_end():
         ("deviation", 195, 20),
         ("recovery", 211, 6),
     ]
+
+
+@pytest.mark.parametrize("fault", [None, "live_sensor", "one_arm", "one_scenario"])
+def test_early_reset_ignores_only_later_episodes_and_keeps_live_prefix_checks(monkeypatch, fault):
+    """Run the actual episode runner, recorder and pairing logic on short synthetic episodes."""
+    n = 4
+    batch = n * len(ARMS)
+    contract = SensorContractV2()
+    lengths = torch.full((batch,), START + 6)
+    lengths[::2] = 3
+    if fault == "one_arm":
+        lengths[1] = START  # A collision on action 159 is reported at observation 160.
+    if fault == "one_scenario":
+        lengths[1::n] = START
+
+    class World:
+        num_envs = batch
+        device = torch.device("cpu")
+
+        def reset(self, mask, seeds):
+            self.seeds = seeds
+            self.t = 0
+            self.zero = torch.zeros(batch)
+            self.inputs = dict(
+                vision=torch.zeros(batch, 2, contract.n_ommatidia),
+                wind=torch.zeros(batch, 2),
+                valid=torch.ones(batch, 4),
+            )
+            return self.obs()
+
+        def obs(self):
+            odor = torch.zeros(batch, 2)
+            # Reset episodes have different seeds even within a paired block.
+            odor[:, 0] = torch.arange(batch) * (self.t >= lengths)
+            if fault == "live_sensor" and self.t == 4:
+                odor[1, 0] = 1
+            return dict(self.inputs, odor=odor)
+
+        def privileged(self):
+            return dict(
+                agent_pose=torch.zeros(batch, 3),
+                target_pose=torch.tensor([[1.5, 0, 0]]).expand(batch, 3),
+                target_velocity=torch.zeros(batch, 2),
+                agent_velocity=torch.zeros(batch, 2),
+            )
+
+        def step(self, action):
+            self.t += 1
+            collision = self.t == lengths
+            info = dict.fromkeys(EPISODE_KEYS, self.zero)
+            info.update(
+                episode_seed=self.seeds,
+                episode_steps=lengths,
+                episode_collision=collision,
+                collision=collision,
+                tracked=self.zero.bool(),
+                contact_code=collision.int(),
+                substep_time=self.zero + self.t * 0.05,
+                distance_m=self.zero + 1.5,
+                bearing_rad=self.zero,
+                occluded=self.zero.bool(),
+            )
+            return SimpleNamespace(
+                terminated=collision,
+                truncated=self.zero.bool(),
+                final_privileged=self.privileged(),
+                info=info,
+                obs=self.obs(),
+            )
+
+    policy = SimpleNamespace(
+        contract=contract,
+        encoder=SimpleNamespace(chemical_columns=slice(0, 2)),
+        initial_sensory_state=lambda n, d: SimpleNamespace(odor_K=torch.zeros(n, 2, 2)),
+        initial_central_state=lambda n, d: torch.zeros(n, 1),
+        reset_sensory_state=lambda state, mask: state,
+        sense=lambda obs, state: (obs["odor"], state),
+        forward_code=lambda code, state: SimpleNamespace(
+            central_state=state,
+            aux=dict(dn_rates=torch.zeros(batch, 10)),
+            dist=SimpleNamespace(mode=lambda: torch.zeros(batch, 2)),
+        ),
+    )
+    monkeypatch.setattr(cue_study, "simulation", lambda *args: World())
+    monkeypatch.setattr(cue_study, "decode", lambda p, x: torch.zeros(len(x), 2))
+    circuit = SimpleNamespace(policy=policy, parent_digest="test")
+    args = SimpleNamespace(smoke=True, device="cpu", revision="test")
+    if fault:
+        message = "survival differs" if fault == "one_scenario" else "sensor prefix mismatch"
+        with pytest.raises(ValueError, match=message):
+            cue_study.collect(circuit, 1, 0, args)
+        return
+    records, checks, traj, _ = cue_study.collect(circuit, 1, 0, args)
+    assert checks["exposed_per_group"] == 2
+    assert records[0]["steps"] == 3 and records[0]["outcome"] == "target"
+    assert not records[0]["live_at_onset"] and not traj["odor"][0, 3:].any()
+    assert [e["row"] for e in events(traj)] == [1, 3]
 
 
 def test_late_events_do_not_mix_visible_and_occluded_intervals():

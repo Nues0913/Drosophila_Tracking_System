@@ -16,7 +16,7 @@ from flytrack_v3.circuit import GRAPH, fingerprint, load_circuit, observations
 from flytrack_v3.cpu import ScipyInference
 from flytrack_v3.deterministic import MatchedInference
 from flytrack_v3.diagnostics import Recorder
-from flytrack_v3.lesions import Perturbation, feedback_sets
+from flytrack_v3.lesions import Perturbation, absolute_weights, feedback_sets
 from flytrack_v3.world import WORLD_VERSION
 
 from scripts.v3.circuit_audit import REGISTRY, decode
@@ -53,9 +53,14 @@ def classify(row, distance):
     return ("too_far", int(far[240])) if len(far) > 240 else ("other", None)
 
 
+def odor_detected(odor):
+    """Promote raw readings before comparing with the teacher's double threshold."""
+    return np.asarray(odor, dtype=np.float64).max(-1) > DETECT
+
+
 def odor_events(odor, valid, live):
     good = live & valid & np.isfinite(odor).all(-1)
-    detected = odor.max(-1) > DETECT
+    detected = odor_detected(odor)
     level = odor.mean(-1)
     events = {}
     for t in range(START + PAST, min(len(live), STOP) - POST + 1):
@@ -76,7 +81,7 @@ def anchors(rows, obs):
     n = len(rows) // 2
     selected = []
     for i, r in enumerate(rows):
-        valid = obs["valid"][i, :, 2] > 0.5
+        valid = obs["valid"][i, :, 2] > 0
         for kind, t in odor_events(obs["odor"][i], valid, obs["live"][i]).items():
             selected.append(dict(kind=kind, row=i, t=t, source=i))
         end = r["event_step"]
@@ -161,7 +166,7 @@ def collect(circuit, seed, cell, smoke, revision):
     if (
         err > EPS
         or diff.max(initial=0) > 0.01
-        or not torch.equal(data["live"][:n, :START], data["live"][n:, :START])
+        or not torch.equal(data["live"][:n, : START + 1], data["live"][n:, : START + 1])
     ):
         raise ValueError(f"prefix mismatch: {err}, {diff.max(initial=0)}")
     stats = dict(prefix_max=err, position_max=float(diff.max(initial=0)), onset_pairs=len(diff))
@@ -277,10 +282,8 @@ def replay(p, sim, windows, hist, data):
     commands = torch.stack(commands)
     native = torch.cat((active[:, 0], commands[:, 0]))
     limits_all = limits(sim, commands, read("applied")[PAST - 1].expand_as(commands[0]))
-    ops = {
-        name: Perturbation.create(p, **params)
-        for name, params in feedback_sets(p.graph, "EPG", CONTROLS).items()
-    }
+    feedback = feedback_sets(p.graph, "EPG", CONTROLS, absolute=absolute_weights(p))
+    ops = {name: Perturbation.create(p, **params) for name, params in feedback.items()}
     ops["restore"] = Perturbation.create(p)
     checks = central_interventions(p, boundary, code[PAST:], ops)
     natural = read("command")

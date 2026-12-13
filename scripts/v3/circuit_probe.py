@@ -16,7 +16,10 @@ import torch
 from flytrack_core.contracts import file_sha256
 from flytrack_v3.circuit import changes, fingerprint, frozen_fingerprint, load_circuit
 from flytrack_v3.lesions import (
+    BALANCE_TOLERANCE,
+    NoMatch,
     Perturbation,
+    absolute_weights,
     cells,
     feedback_sets,
     matched_cells,
@@ -32,28 +35,51 @@ from scripts.v3.circuit_io import write_new
 from scripts.v3.circuit_world import DEV, settings
 
 
-def cases(graph, motor, cfg):
+def cases(policy, cfg, selected=None):
+    """Build comparisons from the actual policy, retaining unavailable arms explicitly."""
+    graph = policy.graph
+    motor = policy.readout.node_indices.cpu().numpy()
+    absolute = absolute_weights(policy)
     for cell in cfg["cells"]:
         target = cells(graph, cell)
         yield f"silence/{cell}", dict(silence=target)
+        seen = {}
         for seed in cfg["graph_seeds"]:
+            name = f"matched_silence/{cell}/{seed}"
+            if selected is not None and name not in selected:
+                continue
             try:
                 ids = matched_cells(graph, target, seed, motor)
-            except ValueError:
-                ids = None
-            yield f"matched_silence/{cell}/{seed}", None if ids is None else dict(silence=ids)
+            except NoMatch as exc:
+                yield name, {"unavailable": str(exc)}
+            else:
+                identity = tuple(ids)
+                if identity in seen:
+                    yield name, {"unavailable": f"same cells as {seen[identity]}"}
+                else:
+                    seen[identity] = name
+                    yield name, dict(silence=ids)
     for source, dest in cfg["pathways"]:
         target = pathway(graph, source, dest)
         yield f"cut/{source}-{dest}", dict(cut=target)
         for seed in cfg["graph_seeds"]:
+            name = f"matched_cut/{source}-{dest}/{seed}"
+            if selected is not None and name not in selected:
+                continue
             try:
-                ids = matched_edges(graph, target, seed)
-            except ValueError:
-                ids = None
-            yield f"matched_cut/{source}-{dest}/{seed}", None if ids is None else dict(cut=ids)
+                ids = matched_edges(graph, target, seed, absolute=absolute)
+            except NoMatch as exc:
+                yield name, {"unavailable": str(exc)}
+            else:
+                yield name, dict(cut=ids, matched_to=target)
     for seed in cfg["graph_seeds"]:
         yield f"rewire/{seed}", dict(swap=seed)
-    yield from feedback_sets(graph, "PFNa", cfg["graph_seeds"]).items()
+    if selected is None or any("feedback/" in name for name in selected):
+        feedback = feedback_sets(graph, "PFNa", cfg["graph_seeds"], absolute=absolute)
+        yield from feedback.items()
+        loop = feedback["feedback/PFNa"]["loop"]
+        for seed in loop["missing_seeds"]:
+            yield f"matched_feedback/PFNa/{seed}", {"unavailable": loop["warning"]}
 
 
 def response(policy, codes, initial, trial=None):
@@ -136,9 +162,9 @@ def probe(circuit, codes, onset, cfg, window):
     if torch.equal(first[2], swapped[2]):
         raise ValueError("input controls did not alter any neural state")
     effects = {}
-    for key, params in cases(g, p.readout.node_indices.cpu().numpy(), cfg):
-        if params is None:
-            effects[key] = dict(available=False, reason="no disjoint exact-stratum match")
+    for key, params in cases(p, cfg):
+        if "unavailable" in params:
+            effects[key] = dict(available=False, reason=params["unavailable"])
             continue
         trial = Perturbation.create(p, **params)
         result = response(p, used, state, trial)
@@ -165,6 +191,7 @@ def probe(circuit, codes, onset, cfg, window):
         all_seed_outputs_cut_equal=True,
         reset_eliminated_history=True,
         memory=memory,
+        edge_balance_tolerance=BALANCE_TOLERANCE,
         interventions=effects,
     )
 

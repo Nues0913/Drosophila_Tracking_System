@@ -20,7 +20,7 @@ from flytrack_v2.interfaces import reset_rows
 from flytrack_v3.circuit import changes, fingerprint, frozen_fingerprint, load_circuit, observations
 from flytrack_v3.deterministic import MatchedInference
 from flytrack_v3.diagnostics import Recorder
-from flytrack_v3.lesions import Perturbation, digest
+from flytrack_v3.lesions import BALANCE_TOLERANCE, Perturbation, digest
 from flytrack_v3.narrow import NarrowInference
 from flytrack_v3.world import WORLD_VERSION
 
@@ -39,13 +39,13 @@ SENSOR = ("swap_odor", "rotate_wind")
 def groups(p, cfg, selected):
     if set(selected) & set(PAIR) or not selected or len(set(selected)) != len(selected):
         raise ValueError("use distinct interventions in addition to intact and sham")
-    anatomy = dict(cases(p.graph, p.readout.node_indices.cpu().numpy(), cfg["interventions"]))
+    anatomy = dict(cases(p, cfg["interventions"], selected))
     out = {}
     for key in (*PAIR, *selected):
         if key in anatomy:
             params = anatomy[key]
-            if params is None:
-                raise ValueError("no matched stratum for " + key)
+            if "unavailable" in params:
+                raise ValueError(f"unavailable control {key}: {params['unavailable']}")
             out[key] = Perturbation.create(p, **params)
         elif key in PAIR + MEMORY + SENSOR:
             out[key] = Perturbation.create(p) if key == "sham" else None
@@ -303,6 +303,7 @@ def run(args):
     meta = dict(
         world_version=WORLD_VERSION,
         split="mechanism",
+        edge_balance_tolerance=BALANCE_TOLERANCE,
         interventions=descriptions,
         protocol=file_sha256(DEV),
         revision=args.revision,

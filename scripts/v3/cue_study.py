@@ -15,7 +15,7 @@ from flytrack_v3.deterministic import MatchedInference
 from flytrack_v3.world import WORLD_VERSION
 
 from scripts.v3.circuit_audit import REGISTRY, decode
-from scripts.v3.circuit_intervene import evaluate_pairs
+from scripts.v3.circuit_intervene import evaluate_pairs, identical_inputs
 from scripts.v3.circuit_io import write_new
 from scripts.v3.circuit_world import DEV, episode_numbers, settings, simulation
 from scripts.v3.odor_timing import CELLS, EPS, START, STOP, N, Trace, classify, save
@@ -96,14 +96,20 @@ class SensoryExperiment:
         self.history = []
         self.inputs = []
         self.same = torch.tensor(True, device=device)
+        self.live = torch.ones(self.n, dtype=torch.bool, device=device)
 
     def act(self, obs, reset_mask):
         p, n = self.p, self.n
         tick = len(self.inputs)
         obs = observations(obs, p.contract)
         if tick <= START:
+            # Check the terminal transition before excluding later episodes,
+            # whose automatic reset seeds differ across intervention arms.
+            if reset_mask is not None:
+                self.same &= identical_inputs(reset_mask, self.live, n)
+                self.live &= ~reset_mask[:n]
             for value in obs.values():
-                self.same &= (value.reshape(len(ARMS), n, -1) == value[:n].reshape(n, -1)).all()
+                self.same &= identical_inputs(value, self.live, n)
         frame = alter(obs, n) if START <= tick < STOP else obs
         k = self.sensory.odor_K
         step, self.sensory, code = policy_step(p, frame, self.sensory, self.voltage, reset_mask)
@@ -134,12 +140,15 @@ def check_blocks(rows, trace, ids, xy, world):
             if not torch.equal(group[0], group[3]) or not torch.equal(group[2], group[4]):
                 raise ValueError("wind has an effect in Puff")
     m = n // 2
-    valid = trace["live"][:m, START] & trace["live"][m:n, START]
+    live = trace["live"][:m, : START + 1]
+    if not torch.equal(live, trace["live"][m:n, : START + 1]):
+        raise ValueError("normal and occluded survival differs before the fork")
+    valid = live[:, START]
     ref = np.asarray(xy)[:n]
     position = np.linalg.norm(ref[:m] - ref[m:], axis=1)[valid.numpy()]
     a = trace["command"][:m, :START]
     b = trace["command"][m:n, :START]
-    checks["normal_prefix_max"] = float((a - b).abs().max())
+    checks["normal_prefix_max"] = float((a - b).abs()[live[:, :START]].max())
     checks["normal_position_max"] = float(position.max(initial=0))
     if checks["normal_prefix_max"] > EPS or checks["normal_position_max"] > 0.01:
         raise ValueError("normal and occluded episodes differ before the fork")

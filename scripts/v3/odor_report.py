@@ -2,6 +2,7 @@
 
 import argparse
 import csv
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
@@ -9,6 +10,7 @@ import torch
 from flytrack_core.contracts import file_sha256
 from flytrack_v3.circuit import GRAPH, SPEED, fingerprint, load_circuit
 from flytrack_v3.cpu import ScipyInference
+from flytrack_v3.world import WORLD_VERSION
 
 from scripts.v3.circuit_audit import REGISTRY, decode
 from scripts.v3.circuit_io import read, write_file, write_new
@@ -26,6 +28,7 @@ from scripts.v3.odor_timing import (
     anchors,
     classify,
     grid,
+    odor_detected,
 )
 
 DELAYS = (1, 5, 10, 20, 40)
@@ -47,12 +50,32 @@ def reversal(start, end, minimum):
     return "reverse" if start * end < 0 else "same"
 
 
+def feedback_controls(arrays):
+    """A matched edge set is reported only for a seed actually replayed."""
+    return [s for s in CONTROLS if f"matched_feedback/EPG/{s}" in arrays]
+
+
+def success_controls(windows):
+    """Count uses of each actual control episode, including its first pairing."""
+    uses = Counter(
+        (w["seed"], w["world"], w["motion"], w["scenario"], w["episode"])
+        for w in windows
+        if w["kind"] == "success_at_end"
+    )
+    return dict(
+        windows=sum(uses.values()),
+        unique_episodes=len(uses),
+        max_uses=max(uses.values(), default=0),
+    )
+
+
 def check_reports(path, seed, cell, revision):
     m = read(path / "manifest.json")
     rows = m["rows"]
     ids, labels = grid(seed, cell)
     if (
         m["study"] != "odor-timing"
+        or m.get("world_version") != WORLD_VERSION
         or m["revision"] != revision
         or m["smoke"]
         or (seed, cell) != (m["seed"], m["cell"])
@@ -78,6 +101,21 @@ def check_reports(path, seed, cell, revision):
             return {k: z[k] for k in z if k not in ("code", "start", "k")}
 
     traj, replay = data("trajectory"), data("replay")
+    loop = m["cuts"]["feedback/EPG"]["loop"]
+    controls = feedback_controls(replay)
+    physical = {
+        frozenset(m["cuts"][f"matched_feedback/EPG/{s}"]["slots"])
+        for s in controls
+        if f"matched_feedback/EPG/{s}" in m["cuts"]
+    }
+    if (
+        controls != feedback_controls(m["cuts"])
+        or controls != loop.get("selected_seeds")
+        or len(physical) != len(controls)
+        or len(controls) != loop.get("distinct_controls")
+        or list(CONTROLS[len(controls) :]) != loop.get("missing_seeds")
+    ):
+        raise ValueError("feedback controls disagree with the recorded cuts")
     if m["windows"] != anchors(rows, traj):
         raise ValueError("unregistered control or window")
     for i, r in enumerate(rows):
@@ -105,7 +143,7 @@ def telemetry(data):
         outward=data["outward"],
         bearing=np.degrees(abs(angle)),
         odor=data["odor"].mean(-1),
-        missing=(data["odor"].max(-1) <= 0.001) & (data["valid"][:, :, 2] > 0.5),
+        missing=~odor_detected(data["odor"]) & (data["valid"][:, :, 2] > 0),
         speed=speed,
         sent=applied,
         turn=abs(turn),
@@ -162,20 +200,19 @@ def window_record(entry, idx, data, replay):
                 and central[-1, 0] * orn[-1, 0] < 0
                 and abs(orn[-1, 0]) > abs(central[-1, 0])
             )
+    controls = feedback_controls(replay)
     for j in DELAYS:
         if j > nt:
             continue
         reference = replay["restore"][idx, j - 1].astype(float)
         delta = replay["feedback/EPG"][idx, j - 1].astype(float) - reference
-        matched = np.array(
-            [replay[f"matched_feedback/EPG/{s}"][idx, j - 1] - reference for s in CONTROLS]
-        )
         for a, axis in enumerate(("v", "w")):
             result[f"carry_{axis}{j}"] = float(reference[a])
             result[f"passive_{axis}{j}"] = float(replay["passive"][idx, j - 1, a])
             result[f"cut_{axis}{j}"] = float(delta[a])
-            for k, s in enumerate(CONTROLS):
-                result[f"matched_{s}_{axis}{j}"] = float(matched[k, a])
+            for s in controls:
+                value = replay[f"matched_feedback/EPG/{s}"][idx, j - 1, a]
+                result[f"matched_{s}_{axis}{j}"] = float(value - reference[a])
     return result
 
 
@@ -326,16 +363,22 @@ def report(root, out, models):
             ep, win, stats = tables(folder, seed, c, revision, p)
             if len(ep) != 2 * N:
                 raise ValueError("incomplete cell")
-            checks[folder.name] = {**stats, "manifest": file_sha256(folder / "manifest.json")}
+            checks[folder.name] = {
+                **stats,
+                "manifest": file_sha256(folder / "manifest.json"),
+                "success_controls": success_controls(win),
+            }
             episodes.extend(ep)
             windows.extend(win)
     if len({(r["episode"], r["scenario"]) for r in episodes}) != len(episodes):
         raise ValueError("unexpected duplicated episode IDs")
     meta = dict(
         revision=revision,
+        world_version=WORLD_VERSION,
         grid=checks,
         episodes=len(episodes),
         windows=len(windows),
+        success_controls=success_controls(windows),
         episode_sha256=write_table(out / "episodes.csv", episodes),
         window_sha256=write_table(out / "windows.csv", windows),
     )

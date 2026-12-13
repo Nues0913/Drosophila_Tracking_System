@@ -13,6 +13,7 @@ from pathlib import Path
 
 import numpy as np
 from flytrack_core.contracts import file_sha256
+from flytrack_v3.world import WORLD_VERSION
 
 from scripts.v3.circuit_io import write_new
 from scripts.v3.circuit_world import DEV
@@ -26,6 +27,38 @@ def matched(lesion):
     return [f"matched_{lesion}/{seed}" for seed in SEEDS]
 
 
+def _verify_controls(descriptions):
+    """Check physical membership even when three distinct seed labels were supplied."""
+    for lesion in LESIONS:
+        field = "cells" if lesion.startswith("silence/") else "slots"
+        sets = []
+        for key in (lesion, *matched(lesion)):
+            desc = descriptions.get(key, {})
+            ids = desc.get(field)
+            if (
+                not isinstance(ids, list)
+                or not ids
+                or any(type(i) is not int for i in ids)
+                or len(set(ids)) != len(ids)
+            ):
+                raise ValueError(f"missing or malformed control membership for {key}")
+            sets.append(frozenset(ids))
+            if field == "slots":
+                loop = desc.get("loop", {})
+                if (
+                    loop.get("selected_seeds") != list(SEEDS)
+                    or loop.get("distinct_controls") != len(SEEDS)
+                    or loop.get("missing_controls") != 0
+                    or loop.get("repeated_controls") != 0
+                ):
+                    raise ValueError("incomplete feedback controls")
+        target, *controls = sets
+        if len(set(controls)) != len(SEEDS) or any(
+            len(ids) != len(target) or target & ids for ids in controls
+        ):
+            raise ValueError("expected three distinct controls disjoint from the target")
+
+
 def verify_rows(rows, meta):
     n = meta["n"]
     expected = range(meta["first_episode"], meta["first_episode"] + n)
@@ -35,11 +68,13 @@ def verify_rows(rows, meta):
         or len(rows) != len(keys) * n
         or set(keys) != set(meta["effects"])
         or meta["split"] != "mechanism"
+        or meta.get("world_version") != WORLD_VERSION
         or meta["protocol"] != file_sha256(DEV)
         or tuple(meta["window_steps"]) != WINDOW
         or not 0 <= meta["onset_max_distance_m"] <= 0.01
     ):
         raise ValueError("unexpected pairing or window")
+    _verify_controls(meta.get("interventions", {}))
     arms = {k: {} for k in keys}
     for row in rows:
         k = row["intervention"]
@@ -157,6 +192,7 @@ def compare(occlusion, normal):
     return dict(
         n=n,
         training_seed=h["seed"],
+        world_version=WORLD_VERSION,
         world=h["world"],
         motion=h["motion"],
         samples=20000,

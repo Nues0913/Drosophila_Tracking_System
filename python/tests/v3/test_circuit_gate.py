@@ -88,6 +88,10 @@ def test_development_counts_do_not_conflate_survival_and_tracking():
     wind["after"]["normal"]["success"] -= 6
     checks = development_targets(data)["checks"]
     assert not checks["curved"] and not checks["pooled_normal"]
+    data["after"]["variant"] = "VO2-speed-study"
+    with pytest.raises(ValueError):
+        development_targets(data)
+    data["after"]["variant"] = "VO3"
     data["after"]["seed"] = 2
     with pytest.raises(ValueError):
         development_targets(data)
@@ -130,6 +134,13 @@ def test_episode_audit_rechecks_outcomes_even_if_the_summary_was_recomputed():
         for case in CONDITIONS
     ]
     assert validate(dict(meta, summary=summary(rows)), rows) == ("wind", "curved")
+    for edit in (
+        dict(intervention_only=True),
+        dict(study_vectors="joint", control_vectors="control"),
+        dict(variant="VO2-speed-study"),
+    ):
+        with pytest.raises(ValueError, match="study identity"):
+            validate(dict(meta, summary=summary(rows), **edit), rows)
     for change in (
         dict(success=False),
         dict(steps=1199),
@@ -183,6 +194,10 @@ def test_wrong_checkpoint_or_absent_occlusion_cannot_unlock_ppo(monkeypatch, par
         ),
     )
     assert qualification(circuit, card, [], [])["gate"]["eligible"]
+    data["after"]["variant"] = "VO2-speed-study"
+    with pytest.raises(ValueError):
+        qualification(circuit, card, [], [])
+    data["after"]["variant"] = parent[:-1] + "3"
     other = "RW2" if parent != "RW2" else "VO2"
     data["after"]["parent_variant"] = other
     with pytest.raises(ValueError):

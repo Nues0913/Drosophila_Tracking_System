@@ -1,11 +1,15 @@
 """Separate experimental vectors from the three-coordinate primary artifact."""
 
+from types import SimpleNamespace
+
 import pytest
 import torch
-from flytrack_v3.circuit import PLASTIC, fingerprint, install
+from flytrack_v3.circuit import PLASTIC, changes, fingerprint, frozen_fingerprint, install
 from torch import nn
 
 from scripts.v3.circuit_factor import CONDITIONS, EXTRAS, apply_arm, parameter, values
+from scripts.v3.circuit_ppo import SPEED_GROUP, SPEED_STUDY
+from scripts.v3.circuit_world import SPEED_VARIANT, evaluate, evaluation_identity
 
 
 def simple():
@@ -54,3 +58,68 @@ def test_reject_unknown_groups_and_wrong_speed_shape():
     p.readout.speed_weight = nn.Parameter(torch.ones(3))
     with pytest.raises(ValueError, match="size"):
         parameter(p, "readout.speed_weight")
+
+
+def test_joint_development_uses_both_weights_and_cannot_be_a_primary_model():
+    p = simple()
+    p.variant = "VO2"
+    p.config = SimpleNamespace(init_seed=1)
+    circuit = SimpleNamespace(
+        policy=p, initial_frozen=frozen_fingerprint(p), initial_dynamics=fingerprint(changes(p))
+    )
+    old = values(p, SPEED_GROUP)
+    new = {k: x + 0.002 for k, x in old.items()}
+    assert evaluation_identity(circuit)["variant"] == "VO2"
+    apply_arm(p, SPEED_GROUP, old, new, "three")
+    ordinary = evaluation_identity(circuit)
+    assert ordinary["variant"] == "VO3"
+    apply_arm(p, SPEED_GROUP, old, new, "joint")
+    card = dict(
+        identity=dict(
+            algorithm=SPEED_STUDY, extra=SPEED_GROUP, frozen=circuit.initial_frozen, control="fixed"
+        ),
+        step=306,
+        vectors="joint",
+        dynamics=fingerprint(new),
+        audit=dict(
+            actual_nonvector_hash=frozen_fingerprint(p),
+            neutral=dict(dynamics=ordinary["dynamics"]),
+        ),
+    )
+    assert evaluation_identity(circuit, card) == dict(
+        variant=SPEED_VARIANT,
+        dynamics=fingerprint(new),
+        intervention_only=True,
+        study_vectors="joint",
+        control_vectors="fixed",
+    )
+    with pytest.raises(ValueError, match="non-core"):
+        evaluation_identity(circuit)
+    for bad in (
+        dict(card, step=288),
+        dict(card, dynamics=ordinary["dynamics"]),
+        dict(card, identity=dict(card["identity"], extra="core.bias")),
+    ):
+        with pytest.raises(ValueError, match="joint"):
+            evaluation_identity(circuit, bad)
+    for arm in ("parent", "extra", "three"):
+        apply_arm(p, SPEED_GROUP, old, new, arm)
+        with pytest.raises(ValueError, match="joint"):
+            evaluation_identity(circuit, card)
+    apply_arm(p, SPEED_GROUP, old, new, "joint")
+    with torch.no_grad():
+        p.readout.steer_weight[0] += 0.005
+    with pytest.raises(ValueError, match="joint"):
+        evaluation_identity(circuit, card)
+    with pytest.raises(ValueError, match="unregistered"):
+        evaluate(
+            SimpleNamespace(circuit=circuit),
+            None,
+            "wind",
+            "wander",
+            ["normal"],
+            32,
+            17000,
+            "a" * 40,
+            speed_study=card,
+        )

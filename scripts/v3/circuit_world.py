@@ -11,13 +11,14 @@ import yaml
 from flytrack_core.contracts import file_sha256
 from flytrack_v2.eval.runner import json_line, run_episodes, to_records
 from flytrack_v2.world.wind import WindConfig
-from flytrack_v3.circuit import PLASTIC, SPEED, STEER, changes, fingerprint
+from flytrack_v3.circuit import PLASTIC, SPEED, STEER, changes, fingerprint, frozen_fingerprint
 from flytrack_v3.diagnostics import DiagnosticWorld, Recorder
 
 from scripts.v2.evaluate_v2 import scenario_configs
 from scripts.v3.circuit_io import ROOT, write_new
 
 DEV = ROOT / "configs/v3/circuit_dev.yaml"
+SPEED_VARIANT = "VO2-speed-study"
 
 
 def settings():
@@ -97,9 +98,61 @@ def summary(records):
     return output
 
 
+def evaluation_identity(circuit, speed_study=None):
+    """A changed readout can never be reported as a three-vector circuit."""
+    p = circuit.policy
+    core = changes(p)
+    dynamics = fingerprint(core)
+    frozen = frozen_fingerprint(p)
+    if speed_study is None:
+        if frozen != circuit.initial_frozen:
+            raise ValueError("non-core change in ordinary circuit evaluation")
+        variant = p.variant if dynamics == circuit.initial_dynamics else p.variant[:-1] + "3"
+        return dict(variant=variant, dynamics=dynamics)
+
+    card = speed_study
+    info = card["identity"]
+    name = "readout.speed_weight"
+    speed = p.readout.speed_weight
+    joint = fingerprint({**core, name: speed})
+    if (
+        p.variant != "VO2"
+        or p.config.init_seed != 1
+        or info["algorithm"] != "circuit-ppo-speed-comparison"
+        or info["extra"] != name
+        or card["step"] != 306
+        or info["frozen"] != circuit.initial_frozen
+        or frozen == circuit.initial_frozen
+        or frozen != card["audit"]["actual_nonvector_hash"]
+        or dynamics == circuit.initial_dynamics
+        or dynamics != card["audit"]["neutral"]["dynamics"]
+        or speed.shape != (2,)
+        or joint != card["dynamics"]
+    ):
+        raise ValueError("expected the joint Eq. 10 PPO endpoint")
+    return dict(
+        variant=SPEED_VARIANT,
+        dynamics=joint,
+        intervention_only=True,
+        study_vectors=card["vectors"],
+        control_vectors=info["control"],
+    )
+
+
 @torch.no_grad()
 def evaluate(
-    actor, out, world, motion, names, n, offset, revision, *, split="development", trace=False
+    actor,
+    out,
+    world,
+    motion,
+    names,
+    n,
+    offset,
+    revision,
+    *,
+    split="development",
+    trace=False,
+    speed_study=None,
 ):
     if split not in ("development", "mechanism") or len(set(names)) != len(names):
         raise ValueError("use unique development cases")
@@ -108,6 +161,11 @@ def evaluate(
     cfg, _ = settings()
     c = actor.circuit
     p = c.policy
+    if speed_study is not None and (
+        (split, n, offset) != ("development", 64, 1000) or list(names) != cfg["scenarios"]
+    ):
+        raise ValueError("unregistered speed comparison grid")
+    key = evaluation_identity(c, speed_study)
     start = time.monotonic()
     rows = [
         dict(scenario=name, noise_scale=cfg["noise_scale"] if name == "noise" else None)
@@ -120,17 +178,17 @@ def evaluate(
     out = Path(out)
     out.mkdir(parents=True, exist_ok=False)
     result = run_episodes(recorder, actor, seeds, 1200, snapshot_step=160)
-    dynamics = fingerprint(changes(p))
-    variant = p.variant if dynamics == c.initial_dynamics else p.variant[:-1] + "3"
+    if key != evaluation_identity(c, speed_study):
+        raise ValueError("circuit changed during evaluation")
     records = to_records(
         result,
         rows,
         run_id=split,
-        variant=variant,
+        variant=key["variant"],
         train_seed=p.config.init_seed,
         world=world,
         motion=motion,
-        artifact_sha256=dynamics,
+        artifact_sha256=key["dynamics"],
         commit=revision,
     )
     data = recorder.finish(records)
@@ -150,11 +208,10 @@ def evaluate(
         motion=motion,
         n=n,
         offset=offset,
-        variant=variant,
+        **key,
         parent_variant=p.variant,
         seed=p.config.init_seed,
         parent=c.parent_digest,
-        dynamics=dynamics,
         seconds=elapsed,
         summary=summary(records),
         revision=revision,

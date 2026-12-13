@@ -217,4 +217,5 @@ def load_circuit(models, registry, variant, seed, device="cpu", *, structural_co
     result = Circuit(p, structural_control=structural_control).eval()
     result.parent_digest = entry
     result.initial_dynamics = fingerprint(changes(p))
+    result.initial_frozen = frozen_fingerprint(p)
     return result

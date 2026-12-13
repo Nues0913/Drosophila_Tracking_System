@@ -5,14 +5,20 @@ import time
 from pathlib import Path
 
 import torch
-from flytrack_v3.circuit import check_anatomy, load_circuit
+from flytrack_v3.circuit import CircuitActor, check_anatomy, load_circuit
 
 from scripts.v3.circuit_audit import REGISTRY
 from scripts.v3.circuit_exchange import closed_loop, identity
-from scripts.v3.circuit_factor import CONDITIONS, apply_arm, load_study
+from scripts.v3.circuit_factor import CONDITIONS, apply_arm, checkpoint, load_study
 from scripts.v3.circuit_fit import restore_vectors
-from scripts.v3.circuit_ppo import ALGORITHM, SPEED_GROUP, SPEED_STUDY, parameters
-from scripts.v3.circuit_world import settings
+from scripts.v3.circuit_ppo import (
+    ALGORITHM,
+    SPEED_GROUP,
+    SPEED_STUDY,
+    parameters,
+    verify_checkpoint,
+)
+from scripts.v3.circuit_world import evaluate, settings
 
 
 def matched_pair(card, control):
@@ -71,6 +77,11 @@ def run(args):
     info = card["identity"]
     name = info["extra"]
     matched_pair(card, control)
+    if args.development and info.get("algorithm") != SPEED_STUDY:
+        raise ValueError("only the matched PPO speed endpoint has a development grid")
+    if info.get("algorithm") == SPEED_STUDY:
+        for path, record in ((args.study, card), (args.control, control)):
+            verify_checkpoint(checkpoint(path, record), record, record["identity"])
     for key in CONDITIONS:
         p = circuits[key].policy
         apply_arm(p, name, original, updated, key)
@@ -90,6 +101,23 @@ def run(args):
         apply_arm(c.policy, name, original, updated, "parent")
         if identity(c.policy) != initial:
             raise ValueError("parent not restored")
+
+    if args.development:
+        try:
+            return evaluate(
+                CircuitActor(circuits["joint"]),
+                args.out,
+                args.world,
+                args.motion,
+                settings()[0]["scenarios"],
+                64,
+                1000,
+                args.revision,
+                speed_study=card,
+            )
+        finally:
+            for c in circuits.values():
+                restore(c)
 
     return closed_loop(
         args,
@@ -116,4 +144,5 @@ if __name__ == "__main__":
     parser.add_argument("--world", choices=settings()[0]["worlds"], required=True)
     parser.add_argument("--motion", choices=settings()[0]["motions"], required=True)
     parser.add_argument("--revision", required=True)
+    parser.add_argument("--development", action="store_true", help="paired joint PPO endpoint only")
     run(parser.parse_args())

@@ -9,7 +9,7 @@ from pathlib import Path
 from flytrack_core.contracts import file_sha256
 
 from scripts.v3.circuit_io import write_new
-from scripts.v3.circuit_world import DEV, episode_numbers, settings, summary
+from scripts.v3.circuit_world import DEV, SPEED_VARIANT, episode_numbers, settings, summary
 
 KEYS = ("world", "motion", "scenario", "episode_seed")
 CONDITIONS = ("normal", "occlusion", "noise", "conflict")
@@ -19,6 +19,20 @@ def validate(meta, records):
     cfg, parent = settings()
     minimum = parent["success_rule"]["fraction"]
     key = (meta["world"], meta["motion"])
+    study = meta["variant"] == SPEED_VARIANT
+    if not study and {"intervention_only", "study_vectors", "control_vectors"}.intersection(meta):
+        raise ValueError("study identity on an ordinary circuit")
+    if study != (meta.get("intervention_only") is True) or (
+        study
+        and (
+            (meta["n"], meta["offset"], meta["seed"], meta["parent_variant"])
+            != (64, 1000, 1, "VO2")
+            or not meta.get("study_vectors")
+            or not meta.get("control_vectors")
+            or meta["study_vectors"] == meta["control_vectors"]
+        )
+    ):
+        raise ValueError("invalid speed study identity")
     if (
         meta["split"] != "development"
         or meta["protocol"] != file_sha256(DEV)
@@ -85,6 +99,12 @@ def load_grid(archives):
                         "variant",
                     )
                 }
+                if meta["variant"] == SPEED_VARIANT:
+                    identity.update(
+                        intervention_only=True,
+                        study_vectors=meta["study_vectors"],
+                        control_vectors=meta["control_vectors"],
+                    )
                 if key in grid or meta_identity is not None and meta_identity != identity:
                     raise ValueError("mixed or duplicate evaluation cell")
                 meta_identity = identity

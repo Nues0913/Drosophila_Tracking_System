@@ -8,6 +8,17 @@ from scripts.v3.cue_study import alter
 from scripts.v3.cue_swap import check_mirror, decompose, reflect
 
 
+def test_matched_backend_enters_inference_before_opening_any_weights(monkeypatch):
+    from types import SimpleNamespace
+
+    from scripts.v3 import cue_swap
+
+    monkeypatch.setattr(cue_swap, "measure_cohort", lambda args: torch.is_grad_enabled())
+    with torch.enable_grad():
+        assert cue_swap.run(SimpleNamespace(device="cuda")) is False
+        assert torch.is_grad_enabled()
+
+
 def test_exchange_raw_signals_without_changing_other_modality():
     a = torch.tensor([[1.0, 2.0], [3.0, 5.0]]).repeat(7, 1)
     b = torch.tensor([[-0.5, 0.7], [-0.9, 0.2]]).repeat(7, 1)

@@ -135,6 +135,11 @@ def measure(folder, p, seed, cell, source):
 
 @torch.no_grad()
 def run(args):
+    with MatchedInference() if args.device == "cuda" else ScipyInference():
+        return measure_cohort(args)
+
+
+def measure_cohort(args):
     checks = {}
     out = []
     for seed in range(1, 6):
@@ -171,5 +176,4 @@ if __name__ == "__main__":
     if len(args.revision) != 40 or set(args.revision) - set("0123456789abcdef"):
         raise ValueError("expected git SHA")
     torch.set_num_threads(1)
-    with MatchedInference() if args.device == "cuda" else ScipyInference():
-        run(args)
+    run(args)

@@ -140,7 +140,9 @@ class V3World(V1CompatWorld):
             s["target_intensity"][index],
         )
         std = self.noise["brightness_std"][index, None]
-        factor = (1 + std * s["eye_brightness"][index]).clamp_min(0).float()
+        # Mask inactive draws before multiplication so zero never scales NaN or infinity.
+        brightness = torch.where(std > 0, s["eye_brightness"][index], 0.0)
+        factor = (1 + std * brightness).clamp_min(0).float()
         image = raw * factor[..., None]
         # On a partial reset, use global row numbers for the noise calculation.
         # A reset graph can select different rows on every replay. Only commit

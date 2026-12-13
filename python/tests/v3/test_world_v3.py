@@ -65,6 +65,11 @@ def test_mixed_vision_endpoint(device, seed, eye, event, pixel, expected):
     single = V3World(CONTRACT, 1, device=device)
     clean = single.reset(episode_seeds=torch.tensor([seed]))["vision"][0]
     s = world._state
+    # Brightness noise is disabled even on the pixel-noise row. Stale slots
+    # must never affect either eye, irrespective of their stored bit pattern.
+    assert not world.noise["brightness_std"].any()
+    s["eye_brightness"][:, 0].fill_(math.inf)
+    s["eye_brightness"][:, 1].fill_(math.nan)
     s["eye_event"].fill_(event)
     s["eye_new"].fill_(True)
     z = world.draws.vision_noise(s["seed"][2:3], eye, s["eye_event"][2:3, eye], clean.shape[1])
@@ -76,6 +81,28 @@ def test_mixed_vision_endpoint(device, seed, eye, event, pixel, expected):
         torch.testing.assert_close(s["vision"][row], clean, atol=0, rtol=0)
     noisy = clean[eye, pixel] + world.noise["image_noise_std"][2] * expected
     assert s["vision"][2, eye, pixel].item() == pytest.approx(noisy.clamp(0, 1).item())
+
+
+def test_mixed_brightness_preserves_enabled_eye_and_ignores_inactive_draws():
+    world = V3World(
+        CONTRACT,
+        2,
+        ["normal", "noise"],
+        scenario_configs={"noise": {"image_dropout": 0.0, "brightness_std": 0.25}},
+    )
+    world.reset(episode_seeds=torch.tensor([300, 300]))
+    s = world._state
+    s["eye_brightness"].zero_()
+    s["eye_new"].fill_(True)
+    world._render_vision(s)
+    clean = s["vision"].clone()
+    s["eye_brightness"][0].fill_(-math.inf)
+    s["eye_brightness"][1, 0] = -4
+    s["eye_new"].fill_(True)
+    world._render_vision(s, torch.tensor([1, 0]))
+    assert torch.equal(s["vision"][0], clean[0])
+    assert torch.equal(s["vision"][1, 1], clean[1, 1])
+    assert torch.any(s["vision"][1, 0] < clean[1, 0])
 
 
 def test_pixel_draws_visit_only_noise_rows_and_partial_reset_preserves_others():
@@ -103,6 +130,10 @@ def test_mixed_auto_reset_renders_all_rows_even_past_graph_budget(device):
     world.reset()
     result = world.step(torch.zeros(len(names), 2, device=device))
     assert result.truncated.all()
+    if device == "cuda":
+        assert world.graph and world.fused
+        assert isinstance(world._graph, torch.cuda.CUDAGraph)
+        assert isinstance(world._reset_graph, torch.cuda.CUDAGraph)
     replay = world.reset(episode_seeds=world._state["seed"].clone())
     torch.testing.assert_close(result.obs, replay, rtol=0, atol=0)
 

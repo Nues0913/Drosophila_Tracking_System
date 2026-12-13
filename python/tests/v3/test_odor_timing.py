@@ -86,3 +86,65 @@ def test_history_arms_are_independent_and_crossed():
     assert code[:, 0].tolist() == [1, 2, 1, 2, -1, -2, -1, -2, 1, 2]
     assert voltage[:, 0].tolist() == [10, 20, -10, -20, 10, 20, -10, -20, 10, 20]
     assert torch.equal(x, torch.tensor([[1], [2]]))
+
+
+def test_nonadditive_arms_and_predeclared_sign_floor():
+    from scripts.v3.odor_report import decompose, reversal
+
+    # Averaging both orders shares the interaction; the total must close exactly.
+    a = np.array([[10, -1], [9, -2], [2, 1], [1, 4], [10, -1]], float)
+    total, core, receptor = decompose(a)
+    np.testing.assert_array_equal(total, [9, -5])
+    np.testing.assert_array_equal(core, [1, -1])
+    np.testing.assert_array_equal(receptor, [8, -4])
+    assert reversal(-1e-5, 0.001, 1e-5) == "small"
+    assert reversal(-1.1e-5, 0.001, 1e-5) == "reverse"
+    assert reversal(-1.1e-5, 0.001, 0.001) == "small"
+
+
+def test_censored_replay_does_not_invent_a_two_second_observation():
+    from scripts.v3.odor_report import window_record
+
+    event = dict(row=0, t=180)
+    live = np.arange(220)[None] < 200
+    data = dict(live=live, command=np.zeros((1, 220, 2)), applied=np.zeros((1, 220, 2)))
+    replay = dict(
+        active=np.zeros((1, 20, 2, 2)),
+        motion=np.zeros((1, 40, 5, 2)),
+        limited=np.zeros((1, 40, 5, 2)),
+    )
+    for name in [
+        "restore",
+        "feedback/EPG",
+        "passive",
+        *(f"matched_feedback/EPG/{s}" for s in range(3901, 3904)),
+    ]:
+        replay[name] = np.zeros((1, 40, 2))
+    result = window_record(event, 0, data, replay)
+    assert result["n"] == 20 and result["status"] == "censored" and "cmd_total_v40" not in result
+    assert result["cmd_total_v20"] == 0
+    replay["motion"][0, 20, 1, 1] = 0.1
+    with pytest.raises(ValueError, match="unmasked"):
+        window_record(event, 0, data, replay)
+
+
+def test_approach_decomposition_keeps_ego_motion_and_target_separate():
+    from scripts.v3.odor_report import approach
+
+    speed = np.r_[np.full(40, 0.2), np.full(20, 0.1)]
+    cosine = np.r_[np.ones(40), np.full(20, 0.5)]
+    target = np.r_[np.full(40, 0.2), np.zeros(20)]
+    assert approach(speed, cosine, target) == pytest.approx(
+        {"v_part": -0.075, "heading_part": -0.075, "target_part": 0.2}
+    )
+
+
+def test_signed_dn_change_retains_sigmoid_interaction():
+    from scripts.v3.odor_report import motor_change
+
+    terms = np.zeros((60, 2))
+    terms[40:, 0] = -0.7
+    terms[40:, 1] = 0.5
+    change = motor_change(terms, 0.2)
+    assert change["p09_change"] < 0 < change["b05_change"]
+    assert sum(change.values()) == pytest.approx(0.25 - 0.5 / (1 + np.exp(-0.2)))

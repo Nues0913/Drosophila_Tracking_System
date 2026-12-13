@@ -3,7 +3,9 @@
 import argparse
 import hashlib
 import json
+import math
 import zipfile
+from collections import Counter
 from pathlib import Path
 
 from flytrack_core.contracts import file_sha256
@@ -120,7 +122,87 @@ def load_grid(archives):
     return grid, meta_identity, items
 
 
-def paired(a, b):
+def range_outcome(row):
+    """Decompose full 60 s runs. A collision never supplies a censored survivor."""
+    if row["collision"]:
+        if row["success"]:
+            raise ValueError("contact cannot be successful")
+        return "contact", None
+    if row["steps"] != 1200:
+        raise ValueError("truncated noncontact episode")
+
+    def steps(key):
+        fraction = row.get(key)
+        if (
+            type(fraction) not in (float, int)
+            or not math.isfinite(fraction)
+            or not 0 <= fraction <= 1
+        ):
+            raise ValueError("invalid range audit fraction")
+        raw = fraction * 1200
+        if abs(raw - round(raw)) > 0.0002:
+            raise ValueError("fraction cannot be recovered as an integer step count")
+        return round(raw)
+
+    tracked = steps("tracking_fraction")
+    near = steps("within_distance_fraction")
+    if tracked > near or row["success"] != (tracked >= 960):
+        raise ValueError("inconsistent tracking and distance counts")
+    far = 1200 - near
+    outcome = "success" if row["success"] else ("too_far" if far > 240 else "other_miss")
+    return outcome, (far, near - tracked)
+
+
+def range_pairing(before, after):
+    """Keep all planned episodes in the four outcomes and compare steps on joint survivors."""
+    if not before or before.keys() != after.keys():
+        raise ValueError("unpaired range audit")
+    outcomes = ("success", "contact", "too_far", "other_miss")
+    n = len(before)
+    transitions = Counter()
+    a, b = Counter(), Counter()
+    common = 0
+    left_steps, right_steps = Counter(), Counter()
+    for key, old in before.items():
+        left, x = range_outcome(old)
+        right, y = range_outcome(after[key])
+        a[left] += 1
+        b[right] += 1
+        transitions[left + "->" + right] += 1
+        if x is not None and y is not None:
+            common += 1
+            for total, (far, angle) in ((left_steps, x), (right_steps, y)):
+                total["outside_distance"] += far
+                total["near_outside_bearing"] += angle
+
+    def counts(values):
+        return {
+            **{s: values[s] for s in outcomes},
+            "contact_or_too_far": values["contact"] + values["too_far"],
+        }
+
+    def step_fractions(values):
+        if not common:
+            return None
+        return {k: v / (1200 * common) for k, v in values.items()}
+
+    first, final = counts(a), counts(b)
+    return dict(
+        n=n,
+        before=first,
+        after=final,
+        change_pp={k: 100 * (final[k] - first[k]) / n for k in first},
+        transitions=dict(sorted(transitions.items())),
+        joint_survivors=dict(
+            n=common,
+            steps=common * 1200,
+            before=step_fractions(left_steps),
+            after=step_fractions(right_steps),
+        ),
+    )
+
+
+def paired(a, b, *, range_audit=False):
     before = {tuple(r[k] for k in KEYS): r for r in a}
     after = {tuple(r[k] for k in KEYS): r for r in b}
     if not a or len(before) != len(a) or len(after) != len(b) or set(before) != set(after):
@@ -133,7 +215,7 @@ def paired(a, b):
     for k, r in before.items():
         x = outcome(r) + "->" + outcome(after[k])
         transition[x] = transition.get(x, 0) + 1
-    return dict(
+    result = dict(
         n=len(a),
         transitions=transition,
         success_pp=100 * (sum(r["success"] for r in b) - sum(r["success"] for r in a)) / len(a),
@@ -141,9 +223,12 @@ def paired(a, b):
         * (sum(r["collision"] for r in b) - sum(r["collision"] for r in a))
         / len(a),
     )
+    if range_audit:
+        result["range"] = range_pairing(before, after)
+    return result
 
 
-def compare(first, second):
+def compare(first, second, *, range_audit=False):
     a, i, refs = load_grid(first)
     b, j, models = load_grid(second)
     if (
@@ -152,6 +237,11 @@ def compare(first, second):
         or any(i[k] != j[k] for k in ("seed", "n", "offset", "parent", "parent_variant"))
     ):
         raise ValueError("development grids do not match")
+    if range_audit and (
+        (i["n"], i["offset"]) != (64, 1000)
+        or set(a) != {(w, m) for w in ("wind", "v1compat") for m in ("wander", "curved")}
+    ):
+        raise ValueError("range audit requires all four paired development cells")
     out = {}
     for world in sorted({w for w, m in a}):
         results = []
@@ -161,7 +251,10 @@ def compare(first, second):
             before=summary(results[0]),
             after=summary(results[1]),
             paired={
-                c: paired(*[[r for r in v if r["scenario"] == c] for v in results])
+                c: paired(
+                    *[[r for r in v if r["scenario"] == c] for v in results],
+                    range_audit=range_audit,
+                )
                 for c in CONDITIONS
             },
             motions={
@@ -169,6 +262,7 @@ def compare(first, second):
                     c: paired(
                         [r for r in a[w, m] if r["scenario"] == c],
                         [r for r in b[w, m] if r["scenario"] == c],
+                        range_audit=range_audit,
                     )
                     for c in CONDITIONS
                 }
@@ -243,8 +337,11 @@ if __name__ == "__main__":
         parser.add_argument("--" + key, nargs="+", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--development-targets", action="store_true")
+    parser.add_argument(
+        "--range-audit", action="store_true", help="paired full-episode range failures"
+    )
     args = parser.parse_args()
-    report = compare(args.before, args.after)
+    report = compare(args.before, args.after, range_audit=args.range_audit)
     if args.development_targets:
         report["development_targets"] = development_targets(report)
     print(write_new(args.out, report))

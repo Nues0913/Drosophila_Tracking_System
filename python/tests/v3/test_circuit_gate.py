@@ -6,7 +6,13 @@ import pytest
 from flytrack_core.contracts import file_sha256
 
 from scripts.v3 import circuit_gate as module
-from scripts.v3.circuit_compare import CONDITIONS, development_targets, validate
+from scripts.v3.circuit_compare import (
+    CONDITIONS,
+    development_targets,
+    range_outcome,
+    range_pairing,
+    validate,
+)
 from scripts.v3.circuit_gate import MOTIONS, WORLDS, qualification, retention
 from scripts.v3.circuit_world import DEV, episode_numbers, settings, summary
 
@@ -65,6 +71,58 @@ def test_pool_excludes_occlusion_and_includes_conflict():
     data["worlds"]["wind"]["after"]["normal"]["n"] -= 1
     with pytest.raises(ValueError):
         retention(data)
+
+
+def full_episode(tracked, near):
+    return dict(
+        steps=1200,
+        collision=False,
+        success=tracked >= 960,
+        tracking_fraction=tracked / 1200,
+        within_distance_fraction=near / 1200,
+    )
+
+
+def test_range_failure_is_exclusive_and_keeps_the_planned_denominator():
+    hit = dict(steps=275, collision=True, success=False)
+    limit = full_episode(960, 960)
+    angle = full_episode(959, 960)
+    far = full_episode(800, 959)
+    assert range_outcome(limit) == ("success", (240, 0))
+    assert range_outcome(angle) == ("other_miss", (240, 1))
+    assert range_outcome(far) == ("too_far", (241, 159))
+    assert range_outcome(hit) == ("contact", None)
+    before = {1: hit, 2: angle, 3: limit, 4: hit}
+    after = {4: hit, 2: limit, 1: far, 3: far}
+    data = range_pairing(before, after)
+    assert data["n"] == 4
+    assert data["before"]["contact"] == 2 and data["after"]["contact"] == 1
+    assert data["transitions"]["contact->too_far"] == 1
+    assert data["change_pp"]["too_far"] == 50
+    assert data["change_pp"]["contact_or_too_far"] == 25
+    joint = data["joint_survivors"]
+    assert joint["n"] == 2 and joint["steps"] == 2400
+    assert joint["before"] == dict(outside_distance=480 / 2400, near_outside_bearing=1 / 2400)
+    assert joint["after"] == dict(outside_distance=481 / 2400, near_outside_bearing=159 / 2400)
+    empty = range_pairing({1: hit}, {1: limit})["joint_survivors"]
+    assert empty == dict(n=0, steps=0, before=None, after=None)
+    with pytest.raises(ValueError, match="unpaired"):
+        range_pairing({1: hit}, {2: limit})
+
+
+def test_range_steps_must_match_measured_discrete_trajectory():
+    row = full_episode(960, 1150)
+    for edit in (
+        dict(steps=1199),
+        dict(collision=True),
+        dict(success=False),
+        dict(within_distance_fraction=0.2),
+        dict(within_distance_fraction=None),
+        dict(within_distance_fraction=0.9004),
+        dict(tracking_fraction=float("nan")),
+    ):
+        with pytest.raises(ValueError):
+            range_outcome(dict(row, **edit))
 
 
 def test_development_counts_do_not_conflate_survival_and_tracking():

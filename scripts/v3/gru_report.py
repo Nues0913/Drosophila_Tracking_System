@@ -287,6 +287,31 @@ def action_summary(s):
     return result
 
 
+def window_slopes(samples):
+    """Post hoc: do not confuse whole-episode slopes with slopes *inside* the window."""
+    columns = ("gru_action", "one_action", "fly_action")
+    command = np.stack([samples[k][:, :, 0] for k in columns], axis=-1).astype(np.float64)
+    ok = samples["live"] & (np.abs(samples["bearing"]) < np.pi / 4)
+    distance = samples["d"].astype(np.float64)
+    den = 0.0
+    cov = np.zeros(len(columns))
+    n = 0
+    for d, u, keep in zip(distance, command, ok, strict=True):
+        if keep.sum() < 2:
+            continue
+        centered = d[keep] - d[keep].mean()
+        den += centered @ centered
+        cov += centered @ (u[keep] - u[keep].mean(axis=0))
+        n += len(centered)
+    return dict(
+        steps=n,
+        sxx=float(den),
+        slopes={
+            k: float(v / den) if den > 1e-12 else None for k, v in zip(columns, cov, strict=True)
+        },
+    )
+
+
 def history_shift(samples):
     """Post-hoc split of native minus rest-initialized output into offset and variation."""
     live = samples["live"]
@@ -307,6 +332,7 @@ def make_report(root, revision):
     audit = []
     actions = {}
     shifts = {}
+    slopes = {}
     probes = {}
     behavior = {}
     frozen = {}
@@ -349,6 +375,7 @@ def make_report(root, revision):
                 probes[model, case].append(decode(both))
                 actions[f"{model}/{case}/{seed}"] = action_summary(both)
                 shifts[f"{model}/{case}/{seed}"] = history_shift(both)
+                slopes[f"{model}/{case}/{seed}"] = window_slopes(both)
         for case in CONDITIONS:
             for motion in ("both", *MOTIONS):
                 subsets = {
@@ -377,6 +404,7 @@ def make_report(root, revision):
         decoded=decoded,
         actions=actions,
         exploratory_history_shift=shifts,
+        exploratory_window_slopes=slopes,
         audit=audit,
     )
 

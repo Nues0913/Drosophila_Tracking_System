@@ -168,3 +168,23 @@ def test_history_shift_separates_baseline_and_timing():
     assert measured["steps"] == 2
     assert measured["speed"]["bias_fraction"] == 1.0
     assert measured["turn"]["bias_fraction"] == 0.0
+
+
+def test_window_slope_removes_episode_offsets_and_excludes_unaligned_padding():
+    from scripts.v3.gru_report import window_slopes
+
+    d = np.array([[0.0, 1.0, 1.0, 2.0], [10.0, 11.0, 12.0, 12.0]])
+    speed = np.array([[0.10, 0.25, 1e4, 1e4], [0.0, 0.15, 1e4, 1e4]])
+    actions = np.stack([speed, np.zeros_like(speed)], -1)
+    case = dict(
+        d=d,
+        live=np.array([[1, 1, 0, 1]] * 2, dtype=bool),
+        bearing=np.array([[0.0, 0.0, 0.0, 2.0]] * 2),
+        gru_action=actions,
+        one_action=actions,
+        fly_action=actions,
+    )
+    r = window_slopes(case)
+    assert r["steps"] == 4
+    assert r["slopes"]["gru_action"] == pytest.approx(0.15)
+    assert window_slopes(dict(case, d=d * 0))["slopes"]["fly_action"] is None

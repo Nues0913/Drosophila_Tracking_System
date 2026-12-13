@@ -2,14 +2,16 @@
 
 from collections import Counter
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from types import SimpleNamespace
 
 import pytest
 import torch
+from flytrack_core.contracts import file_sha256
 from flytrack_v2.train.config import scenario_rows
 from flytrack_v2.train.ppo import CRITIC_FEATURES, Critic, schedule
 from flytrack_v3.circuit import PLASTIC
+from flytrack_v3.plasticity import Fit
 from flytrack_v3.ppo_reward import approach_cost, approach_spec, collect_with_cost
 from torch import nn
 
@@ -17,6 +19,8 @@ from scripts.v3.circuit_export import completed
 from scripts.v3.circuit_factor_eval import matched_pair
 from scripts.v3.circuit_ppo import (
     ALGORITHM,
+    CONFIG,
+    RECIPE,
     SPEED_GROUP,
     SPEED_STUDY,
     anchor_identity,
@@ -27,6 +31,7 @@ from scripts.v3.circuit_ppo import (
     restrict,
     separate,
     speed_identity,
+    structural_recipe,
 )
 
 
@@ -193,6 +198,77 @@ def test_full_manuscript_budget_and_largest_remainder():
     assert schedule(305, cfg).kick_lambda == 0
     with pytest.raises(ValueError):
         parameters(256.0, 306)
+
+
+@pytest.mark.parametrize("variant", ["RW2", "ER2"])
+def test_matched_controls_cannot_change_the_main_reward_or_seed(variant):
+    args = SimpleNamespace(
+        seed=2,
+        parent=variant,
+        anchor="structural-parent",
+        speed_control=None,
+        offset=0,
+        every=48,
+        lr=0.0003,
+        tau_factor=1,
+        chemical_factor=1,
+        max_delta=0.25,
+        approach_cost=False,
+    )
+    cfg = parameters(256, 306)
+    origin = 1_240_200_000
+    identity = dict(
+        algorithm=ALGORITHM,
+        variant="VO2",
+        study="circuit-development",
+        seed=2,
+        config=deepcopy(cfg),
+        collection_seed=origin,
+        kl_reference=dict(mode="vo2"),
+        retention=dict(gate=dict(eligible=True)),
+        original="stage1",
+        recipe_sha256=[file_sha256(CONFIG), file_sha256(RECIPE)],
+        circuit_limits=asdict(
+            Fit(
+                seed=origin,
+                lr=0.0003,
+                chemical_factor=1,
+                tau_factor=1,
+                max_delta=0.25,
+                pair_weight=0,
+            )
+        ),
+    )
+    card = dict(
+        identity=identity,
+        step=306,
+        env_steps=10027008,
+        actor_steps=9152,
+        dynamics="stage2",
+        audit=dict(neutral=dict(eligible=True)),
+        privilege_check=dict(action_error=0.0, privileged_removed=True),
+        replay=dict(restoration_error=0.0),
+        stage1_replay=dict(restoration_error=0.0),
+    )
+    assert structural_recipe(cfg, args, card) == cfg
+    args.approach_cost = True
+    with pytest.raises(ValueError):
+        structural_recipe(cfg, args, card)
+    args.approach_cost = False
+    identity["config"]["approach_cost"] = approach_spec()
+    assert structural_recipe(cfg, args, card) == dict(cfg, approach_cost=approach_spec())
+    assert "approach_cost" not in cfg
+    for change in (dict(seed=1), dict(actor_lr=0.0002), dict(algorithm=SPEED_STUDY)):
+        other = deepcopy(card)
+        if "actor_lr" in change:
+            other["identity"]["config"].update(change)
+        else:
+            other["identity"].update(change)
+        with pytest.raises(ValueError):
+            structural_recipe(cfg, args, other)
+    identity["config"]["approach_cost"]["scale"] = 5.0
+    with pytest.raises(ValueError):
+        structural_recipe(cfg, args, card)
 
 
 def test_rejection_of_spurious_step_count_and_kl_streak():

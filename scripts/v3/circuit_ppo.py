@@ -428,12 +428,76 @@ def configure_reward(cfg, args):
     return dict(cfg, approach_cost=approach_spec())
 
 
+def structural_recipe(cfg, args, main):
+    """Copy just the training recipe, never VO2 weights, into the structural run."""
+    from scripts.v3.circuit_export import completed
+
+    completed(main)
+    source = main["identity"]
+    matched = dict(cfg)
+    if "approach_cost" in source["config"]:
+        matched["approach_cost"] = approach_spec()
+    if (
+        args.parent not in STRUCTURAL
+        or args.anchor != "structural-parent"
+        or args.speed_control is not None
+        or (args.approach_cost and "approach_cost" not in matched)
+        or source["study"] != "circuit-development"
+        or source["algorithm"] != ALGORITHM
+        or source["variant"] != "VO2"
+        or source["seed"] != args.seed
+        or source["kl_reference"]["mode"] != "vo2"
+        or not source["retention"]["gate"]["eligible"]
+        or cfg != parameters(256, 306)
+        or source["config"] != matched
+        or main["env_steps"] != matched["total_env_steps"]
+        or (args.offset, args.every) != (0, 48)
+        or source["collection_seed"] != 1_240_000_000 + args.seed * 100_000
+        or source["recipe_sha256"] != [file_sha256(CONFIG), file_sha256(RECIPE)]
+        or source["circuit_limits"]
+        != asdict(
+            Fit(
+                seed=source["collection_seed"],
+                lr=args.lr,
+                chemical_factor=args.chemical_factor,
+                tau_factor=args.tau_factor,
+                max_delta=args.max_delta,
+                pair_weight=0,
+            )
+        )
+    ):
+        raise ValueError("must pair the same seed, PPO settings and reward with VO2")
+    return matched
+
+
 def run(args):
     torch.set_num_threads(1)
     if not 0 <= args.offset < 100_000 or args.every < 1:
         raise ValueError("invalid development offset or checkpoint cadence")
     cfg = parameters(args.envs, args.updates, args.epochs, args.minibatches, args.lr)
-    cfg = configure_reward(cfg, args)
+    paired = None
+    if args.anchor == "structural-parent":
+        if not args.match_main:
+            raise ValueError("paired structural training needs the same seed's VO2 endpoint")
+        primary = load_circuit(args.models, REGISTRY, "VO2", args.seed, "cpu")
+        main = restore_vectors(primary, args.match_main)
+        cfg = structural_recipe(cfg, args, main)
+        if (
+            main["identity"]["kl_reference"]["dynamics"] != primary.initial_dynamics
+            or main["audit"]["neutral"]["dynamics"] != main["dynamics"]
+            or main["audit"]["neutral"]["frozen"] != main["identity"]["frozen"]
+        ):
+            raise ValueError("wrong reference graph or neutral audit in the paired main model")
+        paired = dict(
+            model_card=file_sha256(args.match_main / "model_card.json"),
+            vectors=main["vectors"],
+            checkpoint=main["checkpoint"],
+        )
+        del primary
+    else:
+        if args.match_main:
+            raise ValueError("only paired structural controls accept --match-main")
+        cfg = configure_reward(cfg, args)
     budget = args.until if args.until is not None else args.updates
     if not 1 <= budget <= args.updates:
         raise ValueError("invalid stop point")
@@ -541,6 +605,8 @@ def run(args):
         torch=str(torch.__version__),
         critic_features=CRITIC_FEATURES,
     )
+    if paired:
+        identity["matched_main"] = paired
     collector = PPOCollector(p, teacher, cfg, seed, device)
     history = []
     elapsed = 0.0
@@ -692,6 +758,11 @@ if __name__ == "__main__":
     parser.add_argument("--baseline", type=Path, nargs="+")
     parser.add_argument("--candidate", type=Path, nargs="+")
     parser.add_argument("--resume", type=Path)
+    parser.add_argument(
+        "--match-main",
+        type=Path,
+        help="With --anchor structural-parent, inherit the matched VO2 run's training reward.",
+    )
     parser.add_argument(
         "--approach-cost",
         action="store_true",

@@ -29,6 +29,7 @@ from scripts.v3.circuit_ppo import (
     configure_reward,
     parameters,
     restrict,
+    run,
     separate,
     speed_identity,
     structural_recipe,
@@ -168,6 +169,42 @@ def test_structural_controls_use_their_own_unmodified_graph(variant):
     for graph, start in [(variant, "original"), ("VO2", "student"), ("V2", "student")]:
         with pytest.raises(ValueError):
             anchor_identity("structural-parent", graph, "original", start)
+    with pytest.raises(ValueError):
+        anchor_identity("stage1", variant, "original", "student")
+
+
+@pytest.mark.parametrize("variant", ["RW2", "ER2"])
+def test_structural_ppo_cannot_skip_matching_by_using_the_default_anchor(variant, monkeypatch):
+    def reject_load(*args, **kwargs):
+        pytest.fail("unmatched structural run reached model loading")
+
+    monkeypatch.setattr("scripts.v3.circuit_ppo.load_circuit", reject_load)
+    for anchor, main in (
+        ("stage1", None),
+        ("stage1", "vo2"),
+        ("vo2", None),
+        ("structural-parent", None),
+    ):
+        args = SimpleNamespace(
+            parent=variant,
+            anchor=anchor,
+            match_main=main,
+            seed=1,
+            device="cpu",
+            models=None,
+            envs=256,
+            updates=306,
+            epochs=4,
+            minibatches=8,
+            lr=3e-4,
+            offset=0,
+            every=48,
+            until=None,
+            speed_control=None,
+            approach_cost=False,
+        )
+        with pytest.raises(ValueError, match="structural"):
+            run(args)
 
 
 def test_paper_warmup_and_development_budget():

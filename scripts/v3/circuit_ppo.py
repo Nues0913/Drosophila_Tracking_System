@@ -127,7 +127,7 @@ def separate(p, teacher, critic, optimizer, *, speed_study=False):
 
 def anchor_identity(mode, variant, parent, student):
     """Bind KL to the requested immutable policy, separate from the PPO warm start."""
-    if mode == "stage1":
+    if mode == "stage1" and variant in PRIMARY:
         return dict(mode=mode, dynamics=student)
     if mode == "vo2" and variant == "VO2" and parent != student:
         return dict(mode=mode, dynamics=parent)
@@ -471,17 +471,19 @@ def structural_recipe(cfg, args, main):
 
 
 def run(args):
+    structural = args.parent in STRUCTURAL
+    if structural != (args.anchor == "structural-parent") or structural != bool(args.match_main):
+        raise ValueError("RW2/ER2 require both --anchor structural-parent and --match-main")
     torch.set_num_threads(1)
     if not 0 <= args.offset < 100_000 or args.every < 1:
         raise ValueError("invalid development offset or checkpoint cadence")
     cfg = parameters(args.envs, args.updates, args.epochs, args.minibatches, args.lr)
     paired = None
-    if args.anchor == "structural-parent":
-        if not args.match_main:
-            raise ValueError("paired structural training needs the same seed's VO2 endpoint")
+    if structural:
         primary = load_circuit(args.models, REGISTRY, "VO2", args.seed, "cpu")
         main = restore_vectors(primary, args.match_main)
         cfg = structural_recipe(cfg, args, main)
+        verify_checkpoint(checkpoint(args.match_main, main), main, main["identity"])
         if (
             main["identity"]["kl_reference"]["dynamics"] != primary.initial_dynamics
             or main["audit"]["neutral"]["dynamics"] != main["dynamics"]
@@ -495,8 +497,6 @@ def run(args):
         )
         del primary
     else:
-        if args.match_main:
-            raise ValueError("only paired structural controls accept --match-main")
         cfg = configure_reward(cfg, args)
     budget = args.until if args.until is not None else args.updates
     if not 1 <= budget <= args.updates:
@@ -547,9 +547,9 @@ def run(args):
     ):
         raise ValueError("require a signed, long-sequence Stage 1 actor")
     retention = None
-    if args.parent == "VO2" or args.anchor == "structural-parent":
+    if args.parent == "VO2" or structural:
         if not args.baseline or not args.candidate:
-            raise ValueError("original-graph PPO requires paired Stage 1 development archives")
+            raise ValueError("VO2 and structural PPO require paired Stage 1 development archives")
         evidence = qualification(circuit, source, args.baseline, args.candidate)
         if not evidence["gate"]["eligible"]:
             raise ValueError(f"rejected before PPO: {evidence['gate']}")

@@ -1,8 +1,10 @@
 # FlyTrack 專案狀態
 
-**V3 主線於 2026-12-13 15:56（UTC+8）暫停，目前僅恢復[獨立 GRU2 機制對照](v3/GRU機制研究.md)，最終交付期限為 2026-12-23 11:59（UTC+8），即 03:59 UTC。** 最新正式成果仍是 [formal-v2](https://github.com/Nues0913/Drosophila_Tracking_System/releases/tag/formal-v2)。
+**V3 主線於 2026-12-13 15:56（UTC+8）暫停，另已完成[獨立 GRU2 機制對照](v3/GRU機制研究.md)，最終交付期限為 2026-12-23 11:59（UTC+8），即 03:59 UTC。** 最新正式成果仍是 [formal-v2](https://github.com/Nues0913/Drosophila_Tracking_System/releases/tag/formal-v2)。
 
 ## 現在的工作
+
+12/13 17:14（UTC+8）完成兩批五種子 GRU2 研究。風場遮蔽配對中完整 GRU2 成功 148／160、VO2 成功 30／160。更換感測與記憶的對照支持持續利用左右氣味、風向和近期中央活動。這些結果不代表果蠅已學會相同功能。沒有續訓或部署，獨立研究的 T4 已釋放。[完整報告](v3/GRU機制研究.md) · [互動圖表](v3/GRU對照.html)
 
 V3 以封存點 `e087d52` 為起點。Codex 單人負責全部決策與執行，僅能寫入 `v3`。其他分支及歷史版本唯讀。訓練優先使用 Google Colab，也可使用本機和其他線上 GPU 平台。**Gazebo 正式部署驗證禁止在本機執行。每次開始、續跑或重試前都要通知使用者，等候指定本次外部主機。** 詳見[專案記憶](v3/MEMORY.md)。
 

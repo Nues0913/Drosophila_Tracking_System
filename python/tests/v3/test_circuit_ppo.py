@@ -2,6 +2,7 @@
 
 from collections import Counter
 from copy import deepcopy
+from dataclasses import dataclass
 from types import SimpleNamespace
 
 import pytest
@@ -9,6 +10,7 @@ import torch
 from flytrack_v2.train.config import scenario_rows
 from flytrack_v2.train.ppo import CRITIC_FEATURES, Critic, schedule
 from flytrack_v3.circuit import PLASTIC
+from flytrack_v3.ppo_reward import approach_cost, approach_spec, collect_with_cost
 from torch import nn
 
 from scripts.v3.circuit_export import completed
@@ -20,11 +22,125 @@ from scripts.v3.circuit_ppo import (
     anchor_identity,
     check_history,
     check_kl,
+    configure_reward,
     parameters,
     restrict,
     separate,
     speed_identity,
 )
+
+
+def test_cost_is_one_sided_bounded_and_has_no_actor_gradient():
+    d = torch.tensor([[1.2, 1.0, 0.665, 0.33, 0.2, 0.9, 1.1]], requires_grad=True)
+    cost = approach_cost(d[:, :-1], d[:, 1:])
+    torch.testing.assert_close(cost, torch.tensor([[0.0, 2.5, 7.5, 0.0, 0.0, 0.0]]))
+    assert not cost.requires_grad
+    for bad in (d[:-1], d.T, d * float("nan"), d * float("inf"), -d):
+        with pytest.raises(ValueError):
+            approach_cost(d, bad)
+
+
+def test_cost_preserves_reset_boundaries_and_only_replaces_rewards():
+    @dataclass
+    class Sample:
+        code: torch.Tensor
+        reward: torch.Tensor
+        features: torch.Tensor
+        terminated: torch.Tensor
+        truncated: torch.Tensor
+
+    class World:
+        walls = (0, 0, 10, 10)
+        agent_radius, target_radius, following = 0.18, 0.15, 1.0
+
+        def __init__(self):
+            self.buffer = torch.zeros(1)
+
+        def step(self, end):
+            return SimpleNamespace(info={"distance_m": self.buffer.fill_(end)})
+
+    # The first three worlds implement a collision, time limit, and forced
+    # cut. Their first next-episode observations all differ from the endpoints.
+    class Collector:
+        worlds = [World() for _ in range(4)]
+        walls = World.walls
+
+        def collect_ppo(self, steps, *, kickstart):
+            assert steps == 2 and kickstart
+            for end in ([0.33, 1.0, 0.665, 0.665], [1.0, 1.0, 1.0, 0.33]):
+                for w, value in zip(self.worlds, end, strict=True):
+                    w.step(value)
+            return self.batch, dict(reward_per_step=self.batch.reward.mean())
+
+    collector = Collector()
+    original = collector.worlds
+    features = torch.zeros(2, 4, 24)
+    features[..., 2] = torch.tensor([[1, 1, 1, 1], [1.2, 0.4, 1.5, 0.665]]) / 5
+    base = collector.batch = Sample(
+        torch.ones(2, 4, 298),
+        torch.tensor([[-10.0, 1, 1, 1], [1, 1, 1, -10]]),
+        features,
+        torch.tensor([[True, True, False, False], [False, False, False, True]]),
+        torch.tensor([[False, False, True, False], [False] * 4]),
+    )
+    shaped, metrics = collect_with_cost(collector, 2, kickstart=True)
+    assert collector.worlds is original and shaped is not base
+    assert shaped.code is base.code and shaped.features is features
+    assert shaped.terminated is base.terminated and shaped.truncated is base.truncated
+    torch.testing.assert_close(
+        base.reward - shaped.reward, torch.tensor([[10.0, 0, 2.5, 2.5], [0, 0, 0, 7.5]])
+    )
+    assert metrics["approach_share"] == 0.5 and metrics["approach_cost_peak"] == 10
+    assert metrics["reward_per_step"] == base.reward.mean()
+    base.terminated[0, 0] = False
+    with pytest.raises(ValueError, match="misaligned"):
+        collect_with_cost(collector, 2, kickstart=True)
+    assert collector.worlds is original
+    with pytest.raises(AssertionError):
+        collect_with_cost(collector, 2, kickstart=False)
+    assert collector.worlds is original
+
+
+def test_cost_requires_a_separate_critic_history_and_frozen_readout():
+    base = parameters(256, 306)
+    args = SimpleNamespace(
+        parent="VO2",
+        seed=2,
+        approach_cost=True,
+        speed_control=None,
+        anchor="vo2",
+        offset=0,
+        every=48,
+        chemical_factor=1,
+        tau_factor=1,
+        max_delta=0.25,
+    )
+    cfg = configure_reward(base, args)
+    assert cfg == dict(base, approach_cost=approach_spec()) and "approach_cost" not in base
+    for edit in (dict(seed=3), dict(parent="RW2"), dict(speed_control=["p", "q"]), dict(offset=1)):
+        with pytest.raises(ValueError):
+            configure_reward(base, SimpleNamespace(**{**vars(args), **edit}))
+    plan = schedule(0, cfg)
+    row = dict(
+        update=1,
+        actor_lr=plan.actor_lr,
+        critic_lr=plan.critic_lr,
+        kick_lambda=plan.kick_lambda,
+        env_steps=32768,
+        epochs_run=4,
+        reward_per_step=1.1,
+    )
+    shaped = dict(
+        row,
+        approach_cost_mean=0.1,
+        approach_cost_peak=0.3,
+        approach_share=0.4,
+        optimized_reward_per_step=1.0,
+    )
+    assert check_history([shaped], cfg, 1) == (0, 32)
+    for wrong, spec in ((row, cfg), (shaped, base), (dict(shaped, approach_cost_mean=0.2), cfg)):
+        with pytest.raises(ValueError):
+            check_history([wrong], spec, 1)
 
 
 def test_vo2_kl_anchor_is_not_the_actor_or_the_rollback_baseline():

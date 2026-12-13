@@ -38,6 +38,7 @@ from flytrack_v3.circuit import (
 )
 from flytrack_v3.ordered import OrderedInference
 from flytrack_v3.plasticity import Fit, Plasticity
+from flytrack_v3.ppo_reward import approach_spec, collect_with_cost
 from flytrack_v3.stability import quiet
 
 from scripts.v3.circuit_audit import REGISTRY
@@ -196,8 +197,29 @@ def step_count(optimizer):
 def check_history(history, cfg, step):
     if len(history) != step or not 1 <= step <= cfg["updates"]:
         raise ValueError("inconsistent PPO history length")
+    shaped = "approach_cost" in cfg
+    if shaped and cfg["approach_cost"] != approach_spec():
+        raise ValueError("unregistered approach cost")
+    cost_fields = {
+        "approach_cost_mean",
+        "approach_cost_peak",
+        "approach_share",
+        "optimized_reward_per_step",
+    }
     actor = critic = 0
     for u, row in enumerate(history):
+        if cost_fields.intersection(row) != (cost_fields if shaped else set()):
+            raise ValueError("reward history and PPO configuration disagree")
+        if shaped and (
+            not 0 <= row["approach_cost_mean"] <= row["approach_cost_peak"] <= 10
+            or not 0 <= row["approach_share"] <= 1
+            or not math.isclose(
+                row["reward_per_step"] - row["approach_cost_mean"],
+                row["optimized_reward_per_step"],
+                abs_tol=2e-6,
+            )
+        ):
+            raise ValueError("inconsistent training reward accounting")
         plan = schedule(u, cfg)
         epochs = int(row["epochs_run"])
         if (
@@ -339,7 +361,14 @@ def learn(learner, critic, critic_optimizer, collector, gen, cfg, u):
         group["lr"] = plan.actor_lr * group["relative_rate"]
     for group in critic_optimizer.param_groups:
         group["lr"] = plan.critic_lr
-    rollout, collected = collector.collect_ppo(cfg["rollout_steps"], kickstart=steps_teacher(plan))
+    if "approach_cost" in cfg:
+        rollout, collected = collect_with_cost(
+            collector, cfg["rollout_steps"], kickstart=steps_teacher(plan)
+        )
+    else:
+        rollout, collected = collector.collect_ppo(
+            cfg["rollout_steps"], kickstart=steps_teacher(plan)
+        )
     speed = cfg["occlusion_speed"]
     turn = cfg["occlusion_turn"]
     metrics = ppo_update(
@@ -382,11 +411,29 @@ def check_kl(history, cfg):
         raise ValueError("consecutive high PPO KL")
 
 
+def configure_reward(cfg, args):
+    """Keep the paired readout experiment and the reward experiment disjoint."""
+    if not args.approach_cost:
+        return cfg
+    if (
+        args.speed_control is not None
+        or args.parent != "VO2"
+        or args.seed not in (1, 2)
+        or args.anchor != "vo2"
+        or cfg != parameters(256, 306)
+        or (args.offset, args.every) != (0, 48)
+        or (args.chemical_factor, args.tau_factor, args.max_delta) != (1, 1, 0.25)
+    ):
+        raise ValueError("approach cost requires the matched fixed-readout VO2 recipe")
+    return dict(cfg, approach_cost=approach_spec())
+
+
 def run(args):
     torch.set_num_threads(1)
     if not 0 <= args.offset < 100_000 or args.every < 1:
         raise ValueError("invalid development offset or checkpoint cadence")
     cfg = parameters(args.envs, args.updates, args.epochs, args.minibatches, args.lr)
+    cfg = configure_reward(cfg, args)
     budget = args.until if args.until is not None else args.updates
     if not 1 <= budget <= args.updates:
         raise ValueError("invalid stop point")
@@ -645,6 +692,11 @@ if __name__ == "__main__":
     parser.add_argument("--baseline", type=Path, nargs="+")
     parser.add_argument("--candidate", type=Path, nargs="+")
     parser.add_argument("--resume", type=Path)
+    parser.add_argument(
+        "--approach-cost",
+        action="store_true",
+        help="Training only. Subtract the registered positive increase in near-target risk.",
+    )
     parser.add_argument(
         "--speed-control",
         type=Path,

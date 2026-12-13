@@ -213,5 +213,7 @@ def test_same_csr_columns_across_rest_and_batched_widths(device, index_dtype):
         torch.testing.assert_close(batch.cpu(), reference, rtol=1e-5, atol=1e-5)
         for width in WIDTHS:
             result = torch.sparse.mm(matrix, x[:, :width])
-            assert torch.equal(result, batch[:, :width])
+            # Numeric equality cannot distinguish positive and negative zero.
+            assert result.dtype == batch.dtype == torch.float32
+            assert torch.equal(result.view(torch.int32), batch[:, :width].view(torch.int32))
             assert not result[0].count_nonzero()

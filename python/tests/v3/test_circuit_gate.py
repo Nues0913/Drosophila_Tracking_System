@@ -9,9 +9,11 @@ from scripts.v3 import circuit_gate as module
 from scripts.v3.circuit_compare import (
     CONDITIONS,
     development_targets,
+    paired,
     range_outcome,
     range_pairing,
     validate,
+    wind_pair,
 )
 from scripts.v3.circuit_gate import MOTIONS, WORLDS, qualification, retention
 from scripts.v3.circuit_world import DEV, episode_numbers, settings, summary
@@ -123,6 +125,56 @@ def test_range_steps_must_match_measured_discrete_trajectory():
     ):
         with pytest.raises(ValueError):
             range_outcome(dict(row, **edit))
+
+
+def test_wind_replication_has_a_disjoint_grid_and_does_not_unlock_the_gate():
+    cells = {("wind", "wander"), ("wind", "curved")}
+    base = dict(result()["before"], offset=25000)
+    model = dict(base, dynamics="end", variant="VO3")
+    wind_pair(cells, base, model)
+    wind_pair(cells, dict(base, variant="VO3"), model)
+    for grid in (set(), {("wind", "wander")}, cells | {("v1compat", "wander")}):
+        with pytest.raises(ValueError):
+            wind_pair(grid, base, model)
+    for edit in (
+        dict(offset=1000),
+        dict(variant="VO2-speed-study"),
+        dict(n=32),
+        dict(seed=2),
+        dict(dynamics="base"),
+        dict(parent="different"),
+    ):
+        with pytest.raises(ValueError):
+            wind_pair(cells, base, dict(model, **edit))
+    with pytest.raises(ValueError):
+        wind_pair(cells, dict(base, offset=1000), dict(model, offset=1000))
+    with pytest.raises(ValueError):
+        development_targets(dict(result(), before=base, after=model))
+
+
+def test_range_comparison_reports_each_contact_type_and_far_failures():
+    def rows(contacts):
+        ret = []
+        for i, contact in enumerate(contacts):
+            r = full_episode(950, 950)
+            r.update(
+                world="wind",
+                motion="wander",
+                scenario="occlusion",
+                episode_seed=i,
+                contact=contact,
+                collision=contact != "none",
+            )
+            ret.append(r)
+        return ret
+
+    a = rows(["target", "wall", "both", "none"])
+    b = rows(["target", "target", "none", "none"])
+    report = paired(a, b, range_audit=True)
+    assert report["contact_counts"]["before"] == dict(target=1, wall=1, both=1)
+    assert report["contact_counts"]["after"] == dict(target=2, wall=0, both=0)
+    assert report["range"]["after"]["too_far"] == 2
+    assert "contact_counts" not in paired(a, b)
 
 
 def test_development_counts_do_not_conflate_survival_and_tracking():

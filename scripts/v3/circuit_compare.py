@@ -225,10 +225,29 @@ def paired(a, b, *, range_audit=False):
     )
     if range_audit:
         result["range"] = range_pairing(before, after)
+        result["contact_counts"] = {
+            label: {k: sum(r["contact"] == k for r in rows) for k in ("target", "wall", "both")}
+            for label, rows in (("before", a), ("after", b))
+        }
     return result
 
 
-def compare(first, second, *, range_audit=False):
+def wind_pair(cells, first, second):
+    """A new episode block cannot replace the original four-cell development gate."""
+    if (
+        (first["n"], first["offset"]) != (64, 25000)
+        or first["seed"] not in (1, 2)
+        or set(cells) != {("wind", "wander"), ("wind", "curved")}
+        or first["parent_variant"] != "VO2"
+        or first["variant"] not in ("VO2", "VO3")
+        or second["variant"] != "VO3"
+        or first["dynamics"] == second["dynamics"]
+        or any(first[k] != second[k] for k in ("seed", "n", "offset", "parent", "parent_variant"))
+    ):
+        raise ValueError("unregistered wind replication pair")
+
+
+def compare(first, second, *, range_audit=False, wind_replication=False):
     a, i, refs = load_grid(first)
     b, j, models = load_grid(second)
     if (
@@ -237,7 +256,10 @@ def compare(first, second, *, range_audit=False):
         or any(i[k] != j[k] for k in ("seed", "n", "offset", "parent", "parent_variant"))
     ):
         raise ValueError("development grids do not match")
-    if range_audit and (
+    if wind_replication:
+        wind_pair(a, i, j)
+        range_audit = True
+    elif range_audit and (
         (i["n"], i["offset"]) != (64, 1000)
         or set(a) != {(w, m) for w in ("wind", "v1compat") for m in ("wander", "curved")}
     ):
@@ -270,7 +292,10 @@ def compare(first, second, *, range_audit=False):
                 if w == world
             },
         )
-    return dict(before=i, after=j, files=[refs, models], split="development", worlds=out)
+    report = dict(before=i, after=j, files=[refs, models], split="development", worlds=out)
+    if wind_replication:
+        report["scope"] = "wind replication only"
+    return report
 
 
 def development_targets(report):
@@ -340,8 +365,16 @@ if __name__ == "__main__":
     parser.add_argument(
         "--range-audit", action="store_true", help="paired full-episode range failures"
     )
+    parser.add_argument(
+        "--wind-replication", action="store_true", help="separate paired wind audit at offset 25000"
+    )
     args = parser.parse_args()
-    report = compare(args.before, args.after, range_audit=args.range_audit)
+    report = compare(
+        args.before,
+        args.after,
+        range_audit=args.range_audit,
+        wind_replication=args.wind_replication,
+    )
     if args.development_targets:
         report["development_targets"] = development_targets(report)
     print(write_new(args.out, report))

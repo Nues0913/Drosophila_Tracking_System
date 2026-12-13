@@ -181,6 +181,7 @@ def collect(circuit, out, world, counts, offset, demo, chunk, revision, *, steps
         assignments=kinds.tolist(),
         factors=factors.tolist(),
         samples=int(valid.sum()),
+        episode_lengths=valid.view(-1, n, chunk).sum((0, 2)).tolist(),
         contact=int((data["hits"][valid] > 0).sum()),
         occluded=int(data["occluded"][valid].sum()),
         seconds=elapsed,
@@ -271,6 +272,8 @@ def training_set(circuit, folders, device):
             raise ValueError("invalid training tensor")
         validate_pairs(sample, m)
         episode_live = live.view(-1, n, m["chunk"]).transpose(0, 1).reshape(n, -1)
+        if episode_live.sum(1).tolist() != m.get("episode_lengths"):
+            raise ValueError("first-episode lengths do not match the stored mask")
         if not episode_live[:, 0].all() or (episode_live[:, 1:] & ~episode_live[:, :-1]).any():
             raise ValueError("training sequence crosses an automatic reset")
         # Preserve the location of each chunk for deterministic state refresh.

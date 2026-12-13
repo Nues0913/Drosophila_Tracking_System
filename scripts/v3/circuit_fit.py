@@ -27,6 +27,7 @@ from flytrack_v3.world import WORLD_VERSION
 from scripts.v3.circuit_data import join_history, target, training_set
 from scripts.v3.circuit_history import reference
 from scripts.v3.circuit_io import read, save_state, write_new
+from scripts.v3.circuit_windows import D3, overlap_windows
 from scripts.v3.circuit_world import DEV
 
 METRICS = (
@@ -206,9 +207,15 @@ def rollback(circuit, origin, data, cfg, labels, weights):
 
 
 @torch.no_grad()
-def refresh_starts(p, data):
+def refresh_starts(p, data, *, stride=None):
     """Rebuild stored starts along each episode from its current 8-second rest."""
     p.refresh_rest_state(full=True)
+    # Advance to the next start, never through the same context twice.
+    length = data["live"].size(1)
+    if stride is None:
+        stride = length
+    if not 0 < stride <= length:
+        raise ValueError("invalid replay stride")
     size = int(data["row"].max()) + 1
     full = p.initial_central_state(size, p.log_std.device).clone()
     active = torch.ones(size, dtype=torch.bool, device=full.device)
@@ -220,19 +227,31 @@ def refresh_starts(p, data):
             raise ValueError("discontinuous replay history")
         state = full[rows]
         data["initial"][ids] = state
-        for code in data["code"][ids].unbind(1):
+        for code in data["code"][ids, :stride].unbind(1):
             state = p.forward_code(code, state).central_state
             peak.append(state.abs().max())
         full[rows] = state
         active.fill_(False)
-        active[rows] = data["live"][ids, -1]
+        active[rows] = data["live"][ids, stride - 1]
     maximum = torch.stack(peak).max()
     if not maximum.isfinite():
         raise ValueError("non-finite recurrent history")
     return float(maximum)
 
 
-def fit(circuit, folders, out, config, updates, save_every, revision, *, resume=None, start=None):
+def fit(
+    circuit,
+    folders,
+    out,
+    config,
+    updates,
+    save_every,
+    revision,
+    *,
+    resume=None,
+    start=None,
+    overlap=False,
+):
     disable_tf32()
     if updates < 1 or save_every < 1:
         raise ValueError("positive update counts required")
@@ -266,8 +285,21 @@ def fit(circuit, folders, out, config, updates, save_every, revision, *, resume=
         raise ValueError("require both worlds and aligned 16+64 or longer sequences")
     if not any(m["source"] == fingerprint(changes(policy)) for m in inputs):
         raise ValueError("missing current student observations")
-    use = data["live"][:, config.burn]
-    data = {k: x[use] for k, x in data.items()}
+    order = windows = stride = None
+    if overlap:
+        if (
+            config.burn != D3["burn"]
+            or config.join_blocks != 1
+            or config.batch != D3["batch"]
+            or updates > D3["updates"]
+            or save_every != 48
+        ):
+            raise ValueError("unexpected D3 budget or burn-in")
+        data, order, windows = overlap_windows(data, inputs, config.seed)
+        stride = D3["stride"]
+    else:
+        use = data["live"][:, config.burn]
+        data = {k: x[use] for k, x in data.items()}
     labels, weights = target(data, config.gap, config.risk, config.teacher)
     identity = dict(
         world_version=WORLD_VERSION,
@@ -280,6 +312,7 @@ def fit(circuit, folders, out, config, updates, save_every, revision, *, resume=
         parent=circuit.parent_digest,
         warm_start=source["vectors"] if source else None,
         refresh_every=save_every,
+        windows=windows,
         original=fingerprint(changes(policy)),
         reference=circuit.initial_dynamics if config.visible_kl else None,
         frozen=learner.frozen,
@@ -302,9 +335,10 @@ def fit(circuit, folders, out, config, updates, save_every, revision, *, resume=
         block = []
         until = min(updates, (learner.step // save_every + 1) * save_every)
         start = time.monotonic()
-        history_peak = refresh_starts(policy, data)
+        history_peak = refresh_starts(policy, data, stride=stride)
         while learner.step < until:
-            block.append(learner.update(data, labels, weights))
+            indices = None if order is None else order[learner.step]
+            block.append(learner.update(data, labels, weights, indices=indices))
         values = torch.stack(block).cpu()
         elapsed += time.monotonic() - start
         if not torch.isfinite(values).all():

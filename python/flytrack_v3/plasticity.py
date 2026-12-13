@@ -166,10 +166,16 @@ class Plasticity:
         if cfg.tau_factor and (p.core.tau_theta - cfg.tau_radius > _tau_ceiling(p.core)).any():
             raise ValueError("tau radius does not intersect the trainable range")
 
-    def update(self, data, labels, weights):
+    def update(self, data, labels, weights, *, indices=None):
         """Eq. 11. Labels, safety cases and paired errors exist only on the training side."""
         cfg = self.cfg
-        idx = torch.randint(len(labels), (cfg.batch,), generator=self.generator, device=self.device)
+        idx = indices
+        if idx is None:
+            idx = torch.randint(
+                len(labels), (cfg.batch,), generator=self.generator, device=self.device
+            )
+        elif idx.shape != (cfg.batch,) or idx.dtype != torch.long:
+            raise ValueError("invalid planned training batch")
         self.optimizer.zero_grad(set_to_none=True)
         batch = {k: v[idx] for k, v in data.items() if k not in {"kinematics", "hits"}}
         latent, activity, pair, mask = replay(

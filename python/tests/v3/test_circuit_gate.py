@@ -121,6 +121,7 @@ def budget_inputs(variant):
                     motion_wander=[False, True] * 40,
                     case_counts=[60000, 10000, 10000, 10000],
                     samples=90000,
+                    episode_lengths=[1125] * 80,
                     sha256=f"{w}-{i}",
                 )
             )
@@ -133,6 +134,7 @@ def budget_inputs(variant):
             data=[m["sha256"] for m in inputs],
             samples=180000 * (i + 1),
             refresh_every=48,
+            windows=module.window_plan(inputs, 6202)[-1],
             fit=asdict(
                 Fit(
                     lr=lr,
@@ -223,6 +225,9 @@ def test_dagger_budget_covers_each_round_and_both_worlds(variant):
     for item, key, value in (
         (cards[0], "step", 48),
         (cards[2]["identity"], "warm_start", "other"),
+        (cards[3]["identity"], "windows", None),
+        (cards[0]["identity"]["windows"], "sha256", "reordered"),
+        (cards[1]["identity"]["windows"]["coverage"][0]["events"]["160"], "scheduled", 0),
         (cards[3]["identity"]["fit"], "seed", 6201),
         (cards[1]["identity"], "data", [m["sha256"] for m in inputs[2:4]]),
         (inputs[1], "world", "wind"),

@@ -22,6 +22,7 @@ from scripts.v3.circuit_compare import CONDITIONS, compare, compatible_pair
 from scripts.v3.circuit_factor import checkpoint
 from scripts.v3.circuit_fit import restore_vectors
 from scripts.v3.circuit_io import write_new
+from scripts.v3.circuit_windows import window_plan
 from scripts.v3.circuit_world import DEV, episode_numbers, settings
 
 WORLDS = {"v1compat", "wind"}
@@ -118,8 +119,10 @@ def _check_schedule(cards, collections, *, seed, variant, parent, frozen, initia
             visible_huber=1,
             visible_kl=128,
         )
+        windows = window_plan(collections[: 2 * (i + 1)], fit.seed)[-1]
         expected = dict(
             **common,
+            windows=windows,
             study="circuit-development",
             original=previous,
             reference=initial,
@@ -141,6 +144,7 @@ def _check_schedule(cards, collections, *, seed, variant, parent, frozen, initia
             dict(
                 round=i + 1,
                 optimizer_steps=card["step"],
+                window_sha256=windows["sha256"],
                 offset=offset,
                 demo=demo,
                 lr=lr,

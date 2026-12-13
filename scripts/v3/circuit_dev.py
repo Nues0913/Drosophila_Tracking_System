@@ -49,6 +49,7 @@ def arguments():
     gather.add_argument("--chunk", type=int, default=80)
     gather.add_argument("--steps", type=int, default=1200)
     optimize.add_argument("--data", nargs="+", type=Path, required=True)
+    optimize.add_argument("--overlap", action="store_true", help="Registered D3 16+64 windows")
     optimize.add_argument("--resume", type=Path)
     optimize.add_argument("--start", type=Path)
     optimize.add_argument("--updates", type=int, required=True)
@@ -123,6 +124,7 @@ def main():
                 args.updates,
                 args.every,
                 args.revision,
+                overlap=args.overlap,
                 resume=args.resume,
                 start=args.start,
             )

@@ -1,0 +1,155 @@
+"""Statistical and source-integrity checks for the isolated GRU comparison."""
+
+import numpy as np
+import pytest
+
+from scripts.v3.gru_report import (
+    INPUTS,
+    action_summary,
+    decode,
+    paired,
+    quantify,
+    ridge,
+    split,
+    validate_row,
+)
+
+
+def test_split_is_disjoint_and_never_shuffles_across_motion():
+    train, test, control = split(16)
+    assert set(train) == set(control)
+    assert not (set(train) & set(test))
+    assert set(range(32)) == set(train) | set(test)
+    assert (train // 16 == control // 16).all()
+    assert (train != control).all()
+    with pytest.raises(ValueError):
+        split(3)
+
+
+def test_bootstrap_uses_seeds_not_steps():
+    r = quantify([1, 2, 3, 4, 5])
+    assert r["mean"] == 3
+    assert r["low"] == pytest.approx(1.8)
+    assert r["high"] == pytest.approx(4.2)
+    with pytest.raises(ValueError):
+        quantify([0] * 320)
+
+
+def test_paired_metrics_keep_early_losses_and_reject_reordered_rows():
+    rows = [
+        dict(
+            train_seed=s,
+            episode_seed=s,
+            motion="wander",
+            scenario="occlusion",
+            variant="GRU2",
+            success=True,
+            contact="none",
+            collision=False,
+            live_at_onset=True,
+            intervention_tracked=600,
+            intervention_fraction=1.0,
+            too_far=False,
+        )
+        for s in range(1, 6)
+    ]
+    struck = [
+        dict(
+            r,
+            success=False,
+            contact="target",
+            collision=True,
+            intervention_tracked=0,
+            intervention_fraction=0.0,
+            live_at_onset=False,
+        )
+        for r in rows
+    ]
+    result = paired(struck, rows)
+    assert result["lost"] == 5
+    assert result["paired_pp"]["collision"]["mean"] == 100
+    assert result["paired_pp"]["intervention_fraction"]["mean"] == -100
+    with pytest.raises(ValueError):
+        paired(struck[::-1], rows)
+    with pytest.raises(ValueError):
+        paired(struck + struck, rows + rows)
+
+
+def test_last_step_boundary_and_missing_window():
+    r = dict(
+        steps=1200,
+        contact="none",
+        collision=False,
+        success=True,
+        too_far=False,
+        tracking_fraction=0.8,
+        within_distance_fraction=0.8,
+        intervention_tracked=480,
+        intervention_fraction=0.8,
+        window_live_steps=600,
+        live_at_onset=True,
+        onset_separation_m=0.01,
+    )
+    validate_row(r)
+    for key, value in [
+        ("onset_separation_m", 0.010001),
+        ("tracking_fraction", 0.79),
+        ("intervention_tracked", 481),
+        ("contact", "wall"),
+    ]:
+        with pytest.raises(ValueError):
+            validate_row({**r, key: value})
+    validate_row(
+        dict(
+            r,
+            steps=160,
+            contact="both",
+            collision=True,
+            success=False,
+            window_live_steps=0,
+            live_at_onset=False,
+            intervention_fraction=0.0,
+            intervention_tracked=0,
+            onset_separation_m=None,
+        )
+    )
+
+
+def test_probe_uses_fitting_statistics_and_ignores_padded_samples():
+    x = np.array([[0.0, 1.0], [2.0, 1.0]])
+    query = np.array([[3.0, 2.0]])
+    result = ridge(x, x[:, :1], query)
+    assert result[0, 0] == pytest.approx(1 + 2 / 1.01)
+    assert result[0, 0] == ridge(x, x[:, :1], np.vstack([query, query * 1000]))[0, 0]
+    rng = np.random.default_rng(381)
+    live = np.ones((32, 12), dtype=bool)
+    live[::3, -4:] = False
+    a = {k: rng.standard_normal((32, 12)) for k in ("d", "bearing", "closing", "outward")}
+    a.update({k: rng.standard_normal((32, 12, 4)) for k in INPUTS})
+    a["live"] = live
+    a["gru"][:, :, 1] = a["d"]
+    old = decode(a)
+    assert old["scores"]["gru_matched"]["distance"] > 0.99
+    assert old["scores"]["gru_shuffled"]["distance"] < 0.4
+    for key in a:
+        if key != "live":
+            a[key][~live] = 1e6
+    assert old == decode(a)
+
+
+def test_range_comparison_uses_live_aligned_pre_action_samples():
+    actions = np.ones((1, 5, 2))
+    a = dict(
+        d=np.array([[0.65, 1.2, 1.21, 0.91, 0.93]]),
+        bearing=np.array([[0, 0, 0, 2, 0]]),
+        closing=np.array([[0.1, -0.1, 0, 0.2, 0]]),
+        live=np.array([[1, 1, 1, 1, 0]], bool),
+        one_action=actions,
+        gru_action=actions,
+        fly_action=actions,
+    )
+    r = action_summary(a)
+    assert r["near_closing"]["steps"] == r["follow_opening"]["steps"] == 1
+    assert r["far_all"]["steps"] == 1
+    assert r["follow_all"]["steps"] == 1
+    assert r["far_closing"] == {"steps": 0, "episodes": 0}

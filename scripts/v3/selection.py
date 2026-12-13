@@ -14,7 +14,7 @@ from flytrack_v3.batch import Experiments, blocks, set_noise
 from flytrack_v3.diagnostics import Recorder
 from flytrack_v3.learn import load_memory
 from flytrack_v3.memory import MemoryActor
-from flytrack_v3.train import sha256
+from flytrack_v3.train import reject_r1, sha256
 
 from scripts.v3.collect_memory import make_world
 from scripts.v3.evaluate import CONFIG, attach_diagnostics, protocol_files
@@ -52,6 +52,7 @@ class GroupHead:
 def paired_selection(
     artifact, folders, variant, seed, world, motion, out, expected, *, dev_count=None, device="cuda"
 ):
+    reject_r1()
     started = time.monotonic()
     cfg, parent = protocol_files(expected)
     if (

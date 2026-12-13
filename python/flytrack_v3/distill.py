@@ -6,10 +6,11 @@ from pathlib import Path
 import torch
 
 from .joint import JointHead
-from .train import sha256
+from .train import reject_r1, sha256
 
 
 def load_joint(folder, backbone):
+    reject_r1()
     folder = Path(folder)
     card = json.loads((folder / "model_card.json").read_text())
     settings = card["settings"]
@@ -49,6 +50,7 @@ def supervised_targets(x, distance, bearing, closing, occluded, recipe):
 
 
 def joint_data(folders, protocol, protocol_digest, recipe):
+    reject_r1()
     from .joint import INPUTS
     from .train import read_rollout
 
@@ -120,6 +122,7 @@ def train_joint(
     turn=0.65,
     learning_rate=0.002,
 ):
+    reject_r1()
     import math
     import time
 

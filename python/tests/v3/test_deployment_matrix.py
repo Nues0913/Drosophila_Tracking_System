@@ -4,13 +4,13 @@ from dataclasses import replace
 
 import pytest
 
+from python.tests.v3.r1_audit import r1_record
 from scripts.v3.deployment_matrix import Cell, cells, first_valid, infrastructure, scenario_hashes
-from scripts.v3.evaluate import protocol_files
 from scripts.v3.registry import ROOT, write_new
 
 
 def test_relocated_scenarios_must_match_frozen_inputs(tmp_path):
-    cfg, _ = protocol_files()
+    cfg = r1_record()
     manifest = cfg["source"]["files"]
     original = scenario_hashes(cfg)
     assert len(original) == 4
@@ -28,7 +28,7 @@ def test_relocated_scenarios_must_match_frozen_inputs(tmp_path):
 
 
 def test_pairing_grid_and_latency_offsets():
-    cfg, _ = protocol_files()
+    cfg = r1_record()
     planar = list(cells(cfg, "planar"))
     gazebo = list(cells(cfg, "gazebo"))
     assert len(planar) == 32 and len(gazebo) == 36 and gazebo[:32] == planar
@@ -43,7 +43,7 @@ def test_pairing_grid_and_latency_offsets():
 
 
 def test_failed_or_slow_but_valid_episodes_stand(tmp_path):
-    cfg, _ = protocol_files()
+    cfg = r1_record()
     cell = Cell("pair", "VO3", "wind", "curved", "normal", 1460100000, 3)
     card, binary = "c" * 64, "3" * 64
     attempts = []
@@ -94,7 +94,7 @@ def test_failed_or_slow_but_valid_episodes_stand(tmp_path):
 
 
 def test_missing_samples_retried_exactly_once(tmp_path):
-    cfg, _ = protocol_files()
+    cfg = r1_record()
     cell = next(cells(cfg, "gazebo"))
     called = []
 
@@ -129,7 +129,8 @@ def test_ros_matrix_requires_no_statistics_or_training_framework():
     from scripts.v3.registry import ROOT
 
     expected = sha256(CONFIG)
-    assert deployed_protocol(expected) == protocol_files(expected)
+    with pytest.raises(ValueError, match="frozen"):
+        deployed_protocol(expected)
     with pytest.raises(ValueError, match="frozen"):
         deployed_protocol("changed")
     code = """
@@ -137,7 +138,15 @@ import sys
 sys.modules["gymnasium"] = None
 sys.modules["scipy"] = None
 from scripts.v3.deployment_matrix import cells, protocol_files
-cfg, _ = protocol_files(sys.argv[1])
+try:
+    protocol_files(sys.argv[1])
+except ValueError as exc:
+    assert "frozen" in str(exc)
+else:
+    raise AssertionError("accepted withdrawn protocol")
+import yaml
+from pathlib import Path
+cfg = yaml.safe_load(Path('configs/v3/evaluation_protocol.yaml').read_text())
 assert len(list(cells(cfg, 'gazebo'))) == 36
 """
     subprocess.run([sys.executable, "-c", code, expected], cwd=ROOT, check=True)

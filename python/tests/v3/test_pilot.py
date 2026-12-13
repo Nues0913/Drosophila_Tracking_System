@@ -136,24 +136,34 @@ def test_ablation_masks_history_too(mode, indices):
     assert torch.equal(old, model(x))
 
 
-def test_resume_verification_and_backbone_binding(tmp_path):
+def test_withdrawn_pilot_rejects_training_resume_and_loading(tmp_path):
     gen = torch.Generator().manual_seed(17)
     data = (torch.randn(40, 24, generator=gen), torch.rand(40, generator=gen) / 2, torch.ones(40))
     settings = {"backbone": "x", "hashes": ["a"], "batch": 12}
-    a, b = tmp_path / "a", tmp_path / "b"
-    whole = fit(data, a, epochs=4, **settings)
-    fit(data, b, epochs=2, **settings)
-    resumed = fit(data, b, epochs=4, resume=True, **settings)
-    assert whole["losses"] == resumed["losses"]
-    assert whole["weights"] == resumed["weights"]
-    assert torch.equal(load_head(a, "x")(data[0]), load_head(b, "x")(data[0]))
-    with pytest.raises(ValueError, match="checkpoint"):
-        fit(data, b, epochs=5, resume=True, seed=999, **settings)
-    with pytest.raises(ValueError, match="backbone"):
-        load_head(a, "wrong")
-    (a / "head.pt").write_bytes(b"invalid")
-    with pytest.raises(ValueError, match="corrupt"):
-        load_head(a, "x")
+    run = tmp_path / "pilot"
+    for resume in (False, True):
+        with pytest.raises(RuntimeError, match="R1.*withdrawn"):
+            fit(data, run, epochs=4, resume=resume, **settings)
+    with pytest.raises(RuntimeError, match="R1.*withdrawn"):
+        fit(data, run, epochs=5, resume=True, seed=999, **settings)
+    for backbone in ("x", "wrong"):
+        with pytest.raises(RuntimeError, match="R1.*withdrawn"):
+            load_head(run, backbone)
+    assert not run.exists()
+
+
+def test_atomic_state_readback_rejects_corruption(tmp_path, monkeypatch):
+    from flytrack_v3 import train
+
+    path = tmp_path / "state.pt"
+    content = {"sample": torch.arange(4)}
+    digest = train.save_state(path, content)
+    assert sha256(path) == digest
+    assert not path.with_suffix(".partial").exists()
+    torch.testing.assert_close(torch.load(path, weights_only=True), content)
+    monkeypatch.setattr(train, "sha256", lambda p: "changed" if p == path else sha256(p))
+    with pytest.raises(OSError, match="readback"):
+        train.save_state(path, content)
 
 
 def test_cpu_inference_csr_is_opt_in_and_preserves_autograd():

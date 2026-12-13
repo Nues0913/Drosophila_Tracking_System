@@ -9,10 +9,11 @@ import torch
 import torch.nn.functional as F
 
 from .memory import INPUTS, MemoryHead
-from .train import save_state, sha256
+from .train import reject_r1, save_state, sha256
 
 
 def load_memory(folder, backbone):
+    reject_r1()
     folder = Path(folder)
     card = json.loads((folder / "model_card.json").read_text())
     opts = card["settings"]
@@ -44,6 +45,7 @@ def teacher_labels(truth, gap):
 
 
 def sequence_data(folders, protocol, protocol_digest, *, gap=0.68):
+    reject_r1()
     if not 0.4 <= gap <= 1.5:
         raise ValueError("unsupported following distance")
     ranges = protocol["episode_seeds"]
@@ -131,6 +133,7 @@ def train_memory(
     learning_rate=0.003,
     resume=False,
 ):
+    reject_r1()
     if min(epochs, batch, chunk, hidden) < 1 or not 0 < learning_rate < 1:
         raise ValueError("invalid training settings")
     start = time.monotonic()

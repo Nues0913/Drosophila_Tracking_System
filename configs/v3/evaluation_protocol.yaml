@@ -1,7 +1,7 @@
 # No formal results may be produced with status=draft. All rates are fractions.
 spec_version: v3
 revision: 1
-status: frozen
+status: withdrawn
 deadline: "2026-12-23T11:59:00+08:00"
 parent: configs/v2/evaluation_protocol.yaml
 parent_sha256: 1b487492b6d91b259e6b2b528535ccd3299a5e74d4654e2ae89387aeef319aed

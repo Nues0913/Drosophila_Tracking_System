@@ -15,8 +15,7 @@ from flytrack_v2.world.wind import WindConfig
 from flytrack_v3.actor import TransferActor
 from flytrack_v3.cpu import ScipyInference
 from flytrack_v3.diagnostics import DiagnosticWorld, Recorder
-
-from scripts.v2.evaluate_v2 import scenario_configs
+from flytrack_v3.train import reject_r1
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -34,6 +33,7 @@ class ProgressRecorder(Recorder):
 
 
 def main():
+    reject_r1()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--artifact", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
@@ -54,6 +54,9 @@ def main():
 
 
 def run(args):
+    reject_r1()
+    from scripts.v2.evaluate_v2 import scenario_configs
+
     cfg = ROOT / "configs/v3/evaluation_protocol.yaml"
     protocol = yaml.safe_load(cfg.read_text())
     parent = ROOT / protocol["parent"]

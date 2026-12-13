@@ -16,7 +16,7 @@ from flytrack_v2.model import load_policy
 from flytrack_v2.world.wind import WindConfig
 from flytrack_v3.diagnostics import DiagnosticWorld, kinematics
 from flytrack_v3.memory import MemoryActor
-from flytrack_v3.train import save_state, sha256
+from flytrack_v3.train import reject_r1, save_state, sha256
 
 from scripts.v2.evaluate_v2 import scenario_configs
 
@@ -56,6 +56,7 @@ def explore_command(distance, bearing, outward, params, noise):
 def gather(
     artifact, out, world, offset, counts, *, head=None, device="cuda", demo=0.75, expected=None
 ):
+    reject_r1()
     start = time.monotonic()
     torch.set_num_threads(1)
     cfg = ROOT / "configs/v3/evaluation_protocol.yaml"

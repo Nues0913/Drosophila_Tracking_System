@@ -17,15 +17,14 @@ from flytrack_v3.batch import Experiments, blocks, set_noise
 from flytrack_v3.diagnostics import Recorder
 from flytrack_v3.learn import load_memory
 from flytrack_v3.memory import MemoryActor
-from flytrack_v3.train import sha256
+from flytrack_v3.train import reject_r1, sha256
 
-from scripts.v2.evaluate_v2 import load_v1_artifact
-from scripts.v3.collect_memory import ROOT, make_world
-
+ROOT = Path(__file__).resolve().parents[2]
 CONFIG = ROOT / "configs/v3/evaluation_protocol.yaml"
 
 
 def protocol_files(expected=None):
+    reject_r1()
     protocol = yaml.safe_load(CONFIG.read_text())
     parent = ROOT / protocol["parent"]
     if sha256(parent) != protocol["parent_sha256"]:
@@ -37,7 +36,10 @@ def protocol_files(expected=None):
 
 
 def load_actor(artifact, head, variant, seed, device, protocol, parent):
+    reject_r1()
     if variant == "VO-late":
+        from scripts.v2.evaluate_v2 import load_v1_artifact
+
         if head is not None:
             raise ValueError("invalid V1 reference")
         policy, card, digest = load_v1_artifact(artifact, parent)
@@ -146,6 +148,9 @@ def cell(
     secondary=True,
     parent_only=False,
 ):
+    reject_r1()
+    from scripts.v3.collect_memory import make_world
+
     torch.set_num_threads(1)
     start = time.monotonic()
     protocol, parent = protocol_files(expected)
@@ -260,6 +265,7 @@ def cell(
 
 
 def main():
+    reject_r1()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--jobs", type=Path, required=True, help="JSON list of keyword arguments for cell()"

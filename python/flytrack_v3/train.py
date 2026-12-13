@@ -6,11 +6,20 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from typing import NoReturn
 
 import torch
 import torch.nn.functional as F
 
 from .actor import INPUTS, SpeedHead
+
+
+def reject_r1() -> NoReturn:
+    """Keep the R1 implementations for audit without any executable recovery path."""
+    raise RuntimeError(
+        "R1 is permanently withdrawn. The R4 external GRU and other R1 readouts "
+        "are ineligible as main models. See docs/v3/撤回紀錄.md."
+    )
 
 
 def sha256(path):
@@ -46,6 +55,7 @@ def read_rollout(folder):
 
 
 def training_data(folders, protocol, protocol_digest, recipe):
+    reject_r1()
     parts, seen, hashes = [], set(), []
     backbone = None
     for folder in folders:
@@ -107,6 +117,7 @@ def fit(
     resume=False,
     device="cpu",
 ):
+    reject_r1()
     if epochs < 1 or batch < 1 or len(data) != 3 or not len(data[0]):
         raise ValueError("invalid training settings")
     if not all(t.isfinite().all() for t in data):
@@ -177,6 +188,7 @@ def fit(
 
 
 def load_head(folder, backbone):
+    reject_r1()
     report = json.loads((folder / "model_card.json").read_text())
     settings = report["settings"]
     if settings["backbone"] != backbone or sha256(folder / "head.pt") != report["weights"]:

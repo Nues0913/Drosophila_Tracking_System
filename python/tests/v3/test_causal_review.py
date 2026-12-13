@@ -12,13 +12,13 @@ from flytrack_v3.causal_review import (
     validate_controller,
 )
 
+from python.tests.v3.r1_audit import r1_record
 from scripts.v3.deployment_matrix import cells
 from scripts.v3.deployment_review import compare, outcome
-from scripts.v3.evaluate import protocol_files
 
 
 def examples(n=5):
-    cfg, _ = protocol_files()
+    cfg = r1_record()
     cfg["deployment"]["latency"]["episodes"] = 1
     resets = [
         dict(event="reset", stamp_ns=0, dropped=[]),
@@ -166,7 +166,7 @@ def test_disabled_watchdog_channel_stops_and_missing_inference_trace():
 
 
 def test_pooled_p95_differs_from_mean_of_episode_p95_and_ignores_pauses():
-    cfg, _ = protocol_files()
+    cfg = r1_record()
     cfg["deployment"]["latency"]["episodes"] = 2
     e = dict(
         command_intervals=99,
@@ -187,7 +187,7 @@ def test_pooled_p95_differs_from_mean_of_episode_p95_and_ignores_pauses():
 
 
 def test_contact_validation_and_paired_failures_count_as_concordant():
-    cfg, _ = protocol_files()
+    cfg = r1_record()
     collision = dict(
         contact="target",
         success=0.0,

@@ -7,10 +7,11 @@ from pathlib import Path
 import torch
 import yaml
 from flytrack_v3.actor import MODES
-from flytrack_v3.train import fit, sha256, training_data
+from flytrack_v3.train import fit, reject_r1, sha256, training_data
 
 
 def main():
+    reject_r1()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", type=Path, nargs="+", required=True)
     parser.add_argument("--out", type=Path, required=True)

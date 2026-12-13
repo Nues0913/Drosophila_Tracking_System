@@ -126,6 +126,7 @@ class Runtime:
 
     def prepare(self):
         """Finish all checks before attaching to a restored study."""
+        raise RuntimeError("R1 is permanently withdrawn. The R4 external GRU is ineligible.")
         if self.current is not None and self.current.poll() is None:
             raise RuntimeError("worker already busy")
         self.ready = False
@@ -195,6 +196,7 @@ print(sys.version.split()[0],torch.__version__,torch.version.cuda,torch.cuda.get
 
     def job(self, label, phase, variants=None):
         """Start one explicit phase. Caller follows and synchronizes the returned process."""
+        raise RuntimeError("R1 is permanently withdrawn. The R4 external GRU is ineligible.")
         if not self.ready:
             raise RuntimeError("worker not verified")
         if self.current is not None and self.current.poll() is None:

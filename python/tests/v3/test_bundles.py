@@ -6,8 +6,9 @@ import pytest
 import torch
 from flytrack_v3.train import sha256
 
+from python.tests.v3.r1_audit import r1_record
 from scripts.v3 import bundles, port_actors
-from scripts.v3.evaluate import CONFIG, protocol_files
+from scripts.v3.evaluate import CONFIG
 from scripts.v3.registry import write_new
 
 
@@ -52,7 +53,7 @@ def example(folder, variant="VO3"):
 
 
 def test_deployment_subset_and_checksum(tmp_path):
-    cfg, _ = protocol_files()
+    cfg = r1_record()
     order = bundles.actor_list(cfg)
     assert len(set(order)) == len(order) == 30
     assert order[:2] == bundles.actor_list(cfg, True) == [("VO3", 1), ("V3", 1)]
@@ -120,7 +121,7 @@ def test_runtime_parity_includes_reset_and_excludes_absent_wind(monkeypatch):
 
 
 def test_portable_archive_and_cross_cpu_validation(tmp_path, monkeypatch):
-    cfg, _ = protocol_files()
+    cfg = r1_record()
     expected = sha256(CONFIG)
 
     def compare(folder, compact, narrow=None, steps=8):
@@ -165,6 +166,11 @@ def test_portable_archive_and_cross_cpu_validation(tmp_path, monkeypatch):
         ),
     )
     dest = tmp_path / "portable.zip"
+    with pytest.raises(ValueError, match="frozen"):
+        port_actors.pack(source, dest, expected)
+    assert not dest.exists()
+    # Only the synthetic archive is exercised below, with no loadable actor.
+    monkeypatch.setattr(port_actors, "protocol_files", lambda _: (cfg, {}))
     digest, archive_hash = port_actors.pack(source, dest, expected)
     assert sha256(dest) == archive_hash
     with zipfile.ZipFile(dest) as z:

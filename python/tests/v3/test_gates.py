@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 import yaml
-from flytrack_v3.gates import KEYS, expected, primary_matrix
+from flytrack_v3.gates import KEYS, _validate, expected, primary_matrix
 
 
 @pytest.fixture
@@ -36,17 +36,17 @@ def example():
 
 def test_joint_gate_does_not_allow_stationary_policy(example):
     cfg, rows = example
-    first = primary_matrix(rows, cfg)
-    assert first["collision_gate"] and first["G-A"]
-    assert first["primary"]["G-B"]["meets_gate"]
-    assert first["primary"]["G-C_GRU"]["threshold"] == -0.05
-    assert first["collision"]["collision_reduction"]["difference"]["n_seeds"] == 5
+    _validate(rows, cfg)
+    assert cfg["gates"]["G-C"]["margin"] == -0.05
+    for status in ("withdrawn", "draft", "frozen"):
+        with pytest.raises(RuntimeError, match="R1.*withdrawn"):
+            primary_matrix(rows, dict(cfg, status=status))
     for r in rows:
         if r["variant"] == "VO3":
             r.update(success=False, tracking_fraction=0.0)
-    fail = primary_matrix(rows, cfg)
-    assert fail["collision"]["collision_reduction"]["meets_gate"]
-    assert not fail["collision_gate"] and not fail["G-A"]
+    _validate(rows, cfg)
+    with pytest.raises(RuntimeError, match="R1.*withdrawn"):
+        primary_matrix(rows, cfg)
 
 
 def test_disqualified_control_cannot_pass(example):
@@ -54,9 +54,9 @@ def test_disqualified_control_cannot_pass(example):
     for r in rows:
         if r["variant"] == "GRU3" and r["scenario"] == "normal":
             r.update(success=False, tracking_fraction=0.0)
-    fail = primary_matrix(rows, cfg)
-    assert not fail["qualified"]["GRU3"]
-    assert not fail["primary"]["G-C_GRU"]["meets_gate"]
+    _validate(rows, cfg)
+    with pytest.raises(RuntimeError, match="R1.*withdrawn"):
+        primary_matrix(rows, cfg)
 
 
 def test_missing_duplicate_and_nonfinite(example):
@@ -68,4 +68,6 @@ def test_missing_duplicate_and_nonfinite(example):
         [{**rows[0], "artifact_sha256": "1" * 64}, *rows[1:]],
     ):
         with pytest.raises(ValueError):
+            _validate(broken, cfg)
+        with pytest.raises(RuntimeError, match="R1.*withdrawn"):
             primary_matrix(broken, cfg)

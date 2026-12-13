@@ -7,12 +7,13 @@ from pathlib import Path
 import torch
 import yaml
 from flytrack_v3.learn import sequence_data, train_memory
-from flytrack_v3.train import sha256
+from flytrack_v3.train import reject_r1, sha256
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
 def main():
+    reject_r1()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", type=Path, nargs="+", required=True)
     parser.add_argument("--out", type=Path, required=True)

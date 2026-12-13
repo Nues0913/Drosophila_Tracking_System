@@ -52,25 +52,22 @@ def test_memory_chunking_and_channel_ablation(mode):
     torch.testing.assert_close(whole, net(masked, None)[0])
 
 
-def test_training_restart_non_divisible_batches_and_reject_after_end(tmp_path):
+def test_withdrawn_memory_rejects_new_training_restart_and_loading(tmp_path):
     opts = dict(backbone="b", hashes=["h"], seed=19, hidden=8, batch=3, chunk=4)
     x = torch.randn(5, 10, INPUTS)
     y = teacher_labels(torch.randn(5, 10, 4), 0.68)
     y[0, 6:, 2] = 0
     run = tmp_path / "run"
-    a = train_memory((x, y), tmp_path / "full", epochs=2, **opts)
-    train_memory((x, y), run, epochs=1, **opts)
-    b = train_memory((x, y), run, epochs=2, resume=True, **opts)
-    assert a["steps"] == b["steps"] == 12
-    assert a["samples"] == b["samples"] == 46
-    assert a["losses"] == b["losses"]
-    one = load_memory(run, "b")
-    two = load_memory(tmp_path / "full", "b")
-    torch.testing.assert_close(one(x, None)[0], two(x, None)[0], atol=0, rtol=0)
-    with pytest.raises(ValueError):
-        load_memory(run, "wrong")
-    with pytest.raises(ValueError):
+    assert y.isfinite().all() and (y[:, :, 2] > 0).sum() == 46
+    for resume in (False, True):
+        with pytest.raises(RuntimeError, match="R1.*withdrawn.*GRU"):
+            train_memory((x, y), run, epochs=2, resume=resume, **opts)
+    for backbone in ("b", "wrong"):
+        with pytest.raises(RuntimeError, match="R1.*withdrawn"):
+            load_memory(run, backbone)
+    with pytest.raises(RuntimeError, match="R1.*withdrawn"):
         train_memory((x, y), run, epochs=2, resume=True, **{**opts, "seed": 22})
     y[0, 8, 2] = 1.0
-    with pytest.raises(ValueError):
+    with pytest.raises(RuntimeError, match="R1.*withdrawn"):
         train_memory((x, y), tmp_path / "bad", epochs=2, **opts)
+    assert not any(tmp_path.iterdir())

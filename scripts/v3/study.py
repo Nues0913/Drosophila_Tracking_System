@@ -15,7 +15,7 @@ from pathlib import Path
 
 import torch
 from flytrack_v3.learn import sequence_data, train_memory
-from flytrack_v3.train import sha256
+from flytrack_v3.train import reject_r1, sha256
 
 from scripts.v3.collect_memory import gather
 from scripts.v3.evaluate import cell, protocol_files
@@ -80,6 +80,7 @@ def validate_stage(folder, protocol, expected, variant, seed, stage, parent):
 
 class Study:
     def __init__(self, root, models, legacy, expected):
+        reject_r1()
         self.cfg, _ = protocol_files(expected)
         self.registry = verify_sources(self.cfg)
         self.expected = expected

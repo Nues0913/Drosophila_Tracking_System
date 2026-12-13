@@ -11,6 +11,8 @@ from statistics import mean
 
 from flytrack_v2.eval.stats import gate_passes, holm, paired_comparison
 
+from .train import reject_r1
+
 KEYS = ("variant", "train_seed", "world", "motion", "scenario", "episode_seed")
 
 
@@ -68,6 +70,7 @@ def _validate(rows, protocol):
 
 def primary_matrix(rows, protocol):
     """Return individual checks, never an all-gates verdict or a partial-test pass."""
+    reject_r1()
     rows = list(rows)
     _validate(rows, protocol)
     gates = protocol["gates"]

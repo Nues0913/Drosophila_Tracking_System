@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 from flytrack_v3.train import sha256
 
+from python.tests.v3.r1_audit import r1_record
 from scripts.v3.evaluate import CONFIG
 from scripts.v3.provenance import Evidence, checkpoint_path, locate, publications
 from scripts.v3.recovery import build, chunks, pending_fits, rehydrate, restore_plan
@@ -42,6 +43,11 @@ def historical_index(monkeypatch):
         assert sha256(BACKBONES) == cfg["source"]["backbones_sha256"]
         return read(BACKBONES)
 
+    def receipt_fixture(expected):
+        assert expected == sha256(CONFIG)
+        return r1_record(), {}
+
+    monkeypatch.setattr("scripts.v3.provenance.protocol_files", receipt_fixture)
     monkeypatch.setattr("scripts.v3.provenance.verify_sources", index)
 
 

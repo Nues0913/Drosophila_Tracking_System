@@ -1,14 +1,17 @@
 import csv
 import json
 from collections import Counter
+from dataclasses import asdict
 from itertools import product
 from types import SimpleNamespace
 
 import pytest
+from flytrack_v2.eval.stats import paired_comparison
 from flytrack_v3.train import sha256
 
+from python.tests.v3.r1_audit import r1_record
 from scripts.v3 import recalculate, results
-from scripts.v3.evaluate import CONFIG, protocol_files
+from scripts.v3.evaluate import CONFIG
 from scripts.v3.recalculate import (
     check_file,
     cohort_counts,
@@ -30,20 +33,35 @@ def design(cfg, split):
 
 
 def test_withdrawn_registry_fails_closed_and_preserves_historical_digests():
-    cfg, _ = protocol_files(sha256(CONFIG))
+    cfg = r1_record()
     # R1 is intentionally no longer executable. Never rewrite the frozen registry.
     with pytest.raises(
         ValueError, match=r"changed implementation: python/flytrack_v3/deployment\.py"
     ):
         verify_sources(cfg)
-    frozen = read(ROOT / cfg["source"]["files"])
+    manifest = ROOT / cfg["source"]["files"]
+    assert sha256(manifest) == "032a4e47e51768fd6b22b9defc008b7e30f1a506771e22e47b8233b4ab709246"
+    frozen = read(manifest)
     assert {name for name, digest in frozen.items() if sha256(ROOT / name) != digest} == {
-        "python/flytrack_v3/deployment.py"
+        "python/flytrack_v3/deployment.py",
+        "python/flytrack_v3/diagnostics.py",
+        "python/flytrack_v3/distill.py",
+        "python/flytrack_v3/gates.py",
+        "python/flytrack_v3/learn.py",
+        "python/flytrack_v3/train.py",
+        "scripts/v3/collect_memory.py",
+        "scripts/v3/evaluate.py",
+        "scripts/v3/pilot.py",
+        "scripts/v3/selection.py",
+        "scripts/v3/study.py",
+        "scripts/v3/train.py",
+        "scripts/v3/train_joint.py",
+        "scripts/v3/train_memory.py",
     }
 
 
 def test_design_counts_and_reference_seeds():
-    cfg, _ = protocol_files(sha256(CONFIG))
+    cfg = r1_record()
     assert sha256(BACKBONES) == cfg["source"]["backbones_sha256"]
     db = SimpleNamespace(cfg=cfg, registry=read(BACKBONES))
     assert identity(db, {}, "VO-late", 5)[1] == db.registry["VO-late"]["0"]["weights.pt"]
@@ -94,15 +112,35 @@ def synthetic(row):
     return result
 
 
+def synthetic_report(rows, cfg):
+    """Feed synthetic, failed comparisons to the report formatter only."""
+    zeros = dict.fromkeys(cfg["train_seeds"], 0.0)
+    primary = {"G-A": False, "collision_gate": False}
+    for family in ("primary", "collision"):
+        primary[family] = {
+            name: dict(
+                asdict(paired_comparison(name, zeros, zeros, "superiority", draws=100)),
+                meets_gate=False,
+            )
+            for name in cfg["statistics"]["families"][family]
+        }
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(recalculate, "primary_matrix", lambda *_: primary)
+        return registered_tests(rows, cfg)
+
+
 def test_small_complete_study_includes_both_controls_and_noise_levels():
-    cfg, _ = protocol_files()
+    cfg = r1_record()
     cfg["episodes_per_cell"] = 1
     cfg["statistics"]["bootstrap_resamples"] = 100
     for k in ("primary", "sensitivity", "speed_clamp", "window_ablation", "episodes"):
         cfg["formal"][k] //= 100
-    result = registered_tests([synthetic(r) for r in design(cfg, "formal")], cfg)
+    rows = [synthetic(r) for r in design(cfg, "formal")]
+    with pytest.raises(RuntimeError, match="R1.*withdrawn"):
+        registered_tests(rows, cfg)
+    result = synthetic_report(rows, cfg)
     assert len(result["seed_cells"]) == 865 and len(result["cells"]) == 173
-    assert result["primary"]["G-A"]
+    assert not result["primary"]["G-A"]
     assert not result["primary"]["collision_gate"] and not result["A3"]["meets_gate"]
     assert result["E1"]["GRU3"]["meets_gate"] is None
     assert result["E1"]["VO3"]["wander"]["matched"] == 10
@@ -111,7 +149,7 @@ def test_small_complete_study_includes_both_controls_and_noise_levels():
 
 
 def test_formal_loader_keeps_contact_diagnostics_through_aggregation(monkeypatch):
-    cfg, _ = protocol_files()
+    cfg = r1_record()
     cfg["episodes_per_cell"] = 1
     cfg["statistics"]["bootstrap_resamples"] = 100
     for k in ("primary", "sensitivity", "speed_clamp", "window_ablation", "episodes"):
@@ -146,13 +184,13 @@ def test_formal_loader_keeps_contact_diagnostics_through_aggregation(monkeypatch
     rows, costs = recalculate.formal_rows(SimpleNamespace(cfg=cfg), {})
     assert len(costs) == 145
     assert all("tracked_bits" not in r for r in rows)
-    diag = registered_tests(rows, cfg)["descriptive_wind_occlusion"]["all"]
+    diag = recalculate.summarize(rows, cfg)["all"]
     assert diag["contacts"]["VO2"]["classes"]["target"]["above_requested_speed"] == 10
     assert diag["transition"]["VO2"]["recovered_from_contact"] == 10
 
 
 def test_check_file_refuses_wrong_stage_model_even_when_file_digest_matches(tmp_path):
-    cfg, _ = protocol_files()
+    cfg = r1_record()
     cfg["selection_episodes_per_cell"] = 1
     db = SimpleNamespace(cfg=cfg, expected=sha256(CONFIG), require=lambda *args: tmp_path)
     models = ["a" * 64, "b" * 64, "c" * 64]
@@ -199,7 +237,7 @@ def test_check_file_refuses_wrong_stage_model_even_when_file_digest_matches(tmp_
 
 
 def test_throughput_counts_only_new_steps_and_all_registered_units():
-    cfg, _ = protocol_files()
+    cfg = r1_record()
     refs = {"V1": {"steps_per_s": 2}, "V2": {"steps_per_s": 4}}
     records = [
         dict(
@@ -224,12 +262,12 @@ def test_throughput_counts_only_new_steps_and_all_registered_units():
 
 
 def preview_study():
-    cfg, _ = protocol_files()
+    cfg = r1_record()
     cfg["episodes_per_cell"] = 1
     cfg["statistics"]["bootstrap_resamples"] = 100
     for k in ("primary", "sensitivity", "speed_clamp", "window_ablation", "episodes"):
         cfg["formal"][k] //= 100
-    formal = registered_tests([synthetic(r) for r in design(cfg, "formal")], cfg)
+    formal = synthetic_report([synthetic(r) for r in design(cfg, "formal")], cfg)
     selection = {
         v: dict(
             choice=dict(scores={"0": dict(episodes=1), "1": dict(episodes=4)}, selected=1),

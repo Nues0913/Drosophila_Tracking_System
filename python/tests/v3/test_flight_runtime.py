@@ -1,7 +1,6 @@
-import os
+import hashlib
 import subprocess
 import zipfile
-from types import SimpleNamespace
 
 import pytest
 
@@ -42,32 +41,23 @@ def test_invalid_input_member(tmp_path, name):
 
 
 def test_recovery_control_has_no_implicit_jobs_or_changes(tmp_path, monkeypatch):
-    assert digest(ROOT / "configs/v3/evaluation_protocol.yaml") == PROTOCOL
+    cfg = ROOT / "configs/v3/evaluation_protocol.yaml"
+    original = cfg.read_bytes().replace(b"status: withdrawn", b"status: frozen")
+    assert hashlib.sha256(original).hexdigest() == PROTOCOL != digest(cfg)
     rt = Runtime(tmp_path)
+
+    def no_job(*args, **kwargs):
+        pytest.fail("attempted to start a withdrawn worker")
+
+    monkeypatch.setattr(subprocess, "Popen", no_job)
+    with pytest.raises(RuntimeError, match="R1.*withdrawn"):
+        rt.prepare()
+    for ready in (False, True):
+        rt.ready = ready
+        for phase in ("transfer", "fit", "choose", "seal", "evaluate", "audit"):
+            with pytest.raises(RuntimeError, match="R1.*withdrawn"):
+                rt.job("worker", phase)
+        for name, variants in (("../parent", None), ("worker", []), ("worker", ["RW3"])):
+            with pytest.raises(RuntimeError, match="R1.*withdrawn"):
+                rt.job(name, "transfer", variants)
     assert not any(tmp_path.iterdir())
-    with pytest.raises(RuntimeError, match="verified"):
-        rt.job("worker", "transfer")
-    rt.ready = True
-    rt.logs.mkdir()
-    with pytest.raises(ValueError, match="seal"):
-        rt.job("worker", "evaluate")
-    with pytest.raises(ValueError, match="name"):
-        rt.job("../parent", "transfer")
-    with pytest.raises(ValueError, match="variants"):
-        rt.job("worker", "transfer", [])
-    calls = []
-
-    def stub(argv, **kw):
-        calls.append((argv, kw["cwd"], kw["env"]["OMP_NUM_THREADS"], kw["stdout"].name))
-        return SimpleNamespace(pid=15, poll=lambda: None)
-
-    monkeypatch.setattr(subprocess, "Popen", stub)
-    rt.job("worker", "transfer", ["RW3"])
-    assert calls[0][0][-4:] == ["--expected", PROTOCOL, "--variants", "RW3"]
-    assert calls[0][1:] == (rt.source, "1", os.fspath(rt.logs / "worker.log"))
-    with pytest.raises(RuntimeError, match="concurrent"):
-        rt.job("worker2", "transfer")
-    rt.current = None
-    with pytest.raises(FileExistsError):
-        rt.job("worker", "transfer")
-    assert len(calls) == 1

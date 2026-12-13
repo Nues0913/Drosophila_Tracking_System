@@ -62,6 +62,7 @@ def with_replay(db, plan):
 
 def replay_worker(study_name, job, expected):
     """Run from the frozen worker checkout, in the same environment as the transfer job."""
+    raise RuntimeError("R1 is permanently withdrawn. The R4 external GRU is ineligible.")
     from pathlib import Path
 
     import torch

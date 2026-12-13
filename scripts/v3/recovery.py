@@ -117,6 +117,7 @@ def pending_fits(plan, seeds):
 
 def continue_transfer(study_name, expected, todo):
     """Remote entry point for compact input. Reuse complete pairs without refitting."""
+    raise RuntimeError("R1 is permanently withdrawn. The R4 external GRU is ineligible.")
     from pathlib import Path
 
     import torch

@@ -82,7 +82,7 @@ def test_joint_temporal_features_reset_and_bound():
     assert ((head(x) - current[:, :2]).abs() <= torch.tensor([2.50001, 0.65001])).all()
 
 
-def test_joint_offline_labels_and_exact_resume(tmp_path):
+def test_joint_offline_labels_and_withdrawn_training(tmp_path):
     from flytrack_v3.distill import load_joint, supervised_targets, train_joint
     from flytrack_v3.joint import INPUTS
 
@@ -96,17 +96,15 @@ def test_joint_offline_labels_and_exact_resume(tmp_path):
     )
     assert y[0, 0] < 0.2 and y[1, 0] > 0.75
     args = dict(backbone="a" * 64, hashes=["b" * 64], seed=42, batch=16, recipe="joint")
-    a = train_joint((x, y), tmp_path / "full", epochs=4, **args)
-    train_joint((x, y), tmp_path / "restart", epochs=1, **args)
-    b = train_joint((x, y), tmp_path / "restart", epochs=4, resume=True, **args)
-    assert a["steps"] == b["steps"] == 20
-    assert a["weights"] == b["weights"] and a["losses"] == b["losses"]
-    restored = load_joint(tmp_path / "restart", args["backbone"])
-    assert torch.isfinite(restored(x)).all()
-    with pytest.raises(ValueError, match="backbone"):
-        load_joint(tmp_path / "restart", "c" * 64)
-    with pytest.raises(ValueError, match="checkpoint"):
+    for resume in (False, True):
+        with pytest.raises(RuntimeError, match="R1.*withdrawn"):
+            train_joint((x, y), tmp_path / "restart", epochs=4, resume=resume, **args)
+    for backbone in (args["backbone"], "c" * 64):
+        with pytest.raises(RuntimeError, match="R1.*withdrawn"):
+            load_joint(tmp_path / "restart", backbone)
+    with pytest.raises(RuntimeError, match="R1.*withdrawn"):
         train_joint((x, y), tmp_path / "restart", epochs=4, resume=True, **{**args, "seed": 43})
+    assert not any(tmp_path.iterdir())
 
 
 @pytest.mark.gpu

@@ -259,7 +259,8 @@ def test_compose_passes_target_motion_with_curved_default():
     assert "target_motion:=${TARGET_MOTION:-curved}" in command
 
 
-def test_evaluator_records_motion_from_active_scenario_event(monkeypatch, tmp_path):
+@pytest.mark.parametrize("schema2", [False, True])
+def test_evaluator_records_motion_from_active_scenario_event(monkeypatch, tmp_path, schema2):
     from types import ModuleType
 
     def module(name, **attrs):
@@ -303,7 +304,9 @@ def test_evaluator_records_motion_from_active_scenario_event(monkeypatch, tmp_pa
     node = evaluator.EvaluatorNode.__new__(evaluator.EvaluatorNode)
     node.event = node.accumulator = None
     node.sensor_stamps = {}
-    node.variant, node.training_seed, node.model_card_sha256 = "V", 0, "card"
+    node.schema2 = schema2
+    node.variant, node.training_seed = ("VO3", 1) if schema2 else ("V", 0)
+    node.model_card_sha256 = "card"
     node.timing_cache = evaluator.SensorTimingCache()
     node.output = tmp_path
     node.publisher = SimpleNamespace(publish=lambda message: None)
@@ -338,3 +341,8 @@ def test_evaluator_records_motion_from_active_scenario_event(monkeypatch, tmp_pa
     assert row["target_motion"] == "wander"
     assert row["environment_seed"] == 42
     assert row["causal_wall_evaluator_filled_samples"] == 0
+    if schema2:
+        assert row["scoring_samples"] == 2
+        assert row["episode_end_ns"] - row["episode_start_ns"] == 100_000_000
+    else:
+        assert "scoring_samples" not in row

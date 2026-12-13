@@ -78,3 +78,65 @@ def test_late_events_do_not_mix_visible_and_occluded_intervals():
     assert events(t) == [dict(row=0, t=STOP - 5, kind="deviation", n=5)]
     b[:, STOP - 5] = np.pi / 4
     assert events(t) == []
+
+
+def test_left_right_scoring_excludes_weak_odor_and_ties():
+    from scripts.v3.cue_report import direction
+
+    assert direction(0.1, -1, False) == "missing"
+    assert direction(-0.1, -1, True, False) == "absent"
+    assert direction(0.1, -1, True) == "opposite"
+    assert direction(-0.1, -1, True) == "same"
+    assert direction(0.0, 0.4, True) == "tie"
+
+
+def test_paired_success_changes_preserve_the_same_net_total():
+    from scripts.v3.cue_report import identities, summarize_arm
+
+    rows = []
+    for arm in ARMS:
+        for j in range(4):
+            ok = (j < 2) if arm in ("intact", "sham") else (j in (0, 2))
+            rows.append(
+                dict(
+                    world="wind",
+                    train_seed=1,
+                    scenario="occlusion",
+                    motion="curved",
+                    episode_seed=j,
+                    intervention=arm,
+                    success=ok,
+                    outcome="success" if ok else "too_far",
+                    intervention_fraction=0.5,
+                )
+            )
+    annotated = identities(rows)
+    y = summarize_arm([r for r in annotated if r["intervention"] == "weak"])
+    assert (y["gained"], y["lost"], y["success"], y["too_far"]) == (1, 1, 2, 2)
+    with pytest.raises(ValueError):
+        identities(rows + [rows[0]])
+
+
+def test_report_rejects_missing_arms_even_if_counts_look_correct():
+    from scripts.v3.cue_report import comparisons, identities
+
+    records = [
+        dict(
+            world="wind",
+            scenario="normal",
+            episode_seed=123,
+            train_seed=1,
+            motion="curved",
+            intervention=k,
+            success=k != "weak",
+            outcome="target" if k == "weak" else "success",
+            intervention_fraction=0.5,
+        )
+        for k in ARMS
+    ]
+    rows = comparisons(identities(records))
+    assert len(rows) == 3 * len(ARMS)
+    assert all(r["lost"] == 1 for r in rows if r["arm"] == "weak")
+    records[-1]["intervention"] = records[-2]["intervention"]
+    with pytest.raises(ValueError):
+        identities(records)

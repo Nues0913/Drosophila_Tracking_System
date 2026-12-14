@@ -518,11 +518,12 @@ def configure_reward(cfg, args):
         raise ValueError("seed outside registered set")
     applied = getattr(args, "applied_ratio", False)
     scaled = getattr(args, "small_exploration", False)
-    if not args.approach_cost and not applied and not scaled:
+    guided = getattr(args, "stronger_speed_guidance", False)
+    if not args.approach_cost and not applied and not scaled and not guided:
         return cfg
     if (
         args.speed_control is not None
-        or sum((applied, args.approach_cost, scaled)) > 1
+        or sum((applied, args.approach_cost, scaled, guided)) > 1
         or args.parent != "VO2"
         or args.seed not in range(1, 6)
         or args.anchor != "vo2"
@@ -531,6 +532,11 @@ def configure_reward(cfg, args):
         or (args.chemical_factor, args.tau_factor, args.max_delta) != (1, 1, 0.25)
     ):
         raise ValueError("choose one comparison on the matched fixed-readout VO2 recipe")
+    if guided:
+        speed = cfg["occlusion_speed"]
+        if args.seed != 1 or speed["coef"] != 0.02 or speed["trains_readout"]:
+            raise ValueError("speed guidance requires the registered seed-1 speed objective")
+        return dict(cfg, occlusion_speed=dict(speed, coef=0.10))
     if scaled:
         return dict(cfg, exploration=exploration_spec())
     if applied:
@@ -594,8 +600,10 @@ def run(args):
         raise ValueError("invalid development offset or checkpoint cadence")
     cfg = parameters(args.envs, args.updates, args.epochs, args.minibatches, args.lr)
     paired = None
-    if structural and getattr(args, "small_exploration", False):
-        raise ValueError("exploration study is restricted to the original VO2 graph")
+    if structural and (
+        getattr(args, "small_exploration", False) or getattr(args, "stronger_speed_guidance", False)
+    ):
+        raise ValueError("exploration and guidance studies require the original VO2 graph")
     if structural:
         primary = load_circuit(args.models, REGISTRY, "VO2", args.seed, "cpu")
         main = restore_vectors(primary, args.match_main)
@@ -905,6 +913,11 @@ def arguments(argv=None):
         "--match-main",
         type=Path,
         help="With --anchor structural-parent, inherit the VO2 reward and action likelihood.",
+    )
+    parser.add_argument(
+        "--stronger-speed-guidance",
+        action="store_true",
+        help="Seed 1 only. Raise the auxiliary occlusion speed coefficient from 0.02 to 0.10.",
     )
     parser.add_argument(
         "--small-exploration",

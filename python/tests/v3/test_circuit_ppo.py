@@ -109,6 +109,45 @@ def test_cost_preserves_reset_boundaries_and_only_replaces_rewards():
     assert collector.worlds is original
 
 
+def test_occlusion_guidance_changes_one_loss_coefficient_only():
+    baseline = parameters(256, 306)
+    snapshot = deepcopy(baseline)
+    args = dict(
+        parent="VO2",
+        seed=1,
+        anchor="vo2",
+        every=48,
+        offset=0,
+        chemical_factor=1,
+        tau_factor=1,
+        max_delta=0.25,
+        approach_cost=False,
+        speed_control=None,
+        stronger_speed_guidance=True,
+    )
+    assert baseline["occlusion_speed"]["coef"] == 0.02
+    guided = configure_reward(baseline, SimpleNamespace(**args))
+    assert baseline == snapshot
+    snapshot["occlusion_speed"]["coef"] = 0.10
+    assert guided == snapshot
+    assert not guided["occlusion_speed"]["trains_readout"]
+    for key, value in (
+        ("small_exploration", True),
+        ("applied_ratio", True),
+        ("speed_control", ("a", "b")),
+        ("parent", "RW2"),
+        ("seed", 2),
+        ("approach_cost", True),
+        ("chemical_factor", 3),
+        ("max_delta", 0.75),
+        ("tau_factor", 3),
+        ("anchor", "stage1"),
+        ("every", 96),
+    ):
+        with pytest.raises(ValueError):
+            configure_reward(baseline, SimpleNamespace(**{**args, key: value}))
+
+
 def test_applied_ratios_are_disjoint_from_cost_and_speed_trials():
     args = SimpleNamespace(
         parent="VO2",

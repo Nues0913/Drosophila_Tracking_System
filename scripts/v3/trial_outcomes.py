@@ -86,7 +86,37 @@ def family(gpu):
     raise ValueError("not an approved GPU family")
 
 
-def runtime(root, identity):
+def check_l4(speed, status, sessions):
+    """Only the two trials on the same, benchmarked L4 qualify for the exception."""
+    rows = speed["rows"]
+    single = rows["single0"]
+    left, right = rows["dual0"], rows["dual1"]
+    if (
+        len(sessions) != 3
+        or not sessions[0]
+        or len(set(sessions)) != 1
+        or speed["gpu"] != status["gpu"]
+        or speed["cuda"]["gpu"] != status["gpu"]
+        or speed["revision"] != speed["cuda"]["revision"]
+        or speed["tf32"] is not False
+        or speed["envs"] != 256
+        or speed["pass_gate"] is not True
+        or not 0 < speed["single_seconds"] == single["seconds"] <= 15
+        or not 0 < speed["dual_peak"]
+        or not 0 < speed["dual_steps_s"]
+        or max(left["started"], right["started"]) >= min(left["finished"], right["finished"])
+        or single["started"] <= max(left["finished"], right["finished"])
+        or any(
+            r["steps"] != [32, 32]
+            or r["env_steps"] != 32768
+            or not 0 < r["seconds"] == r["finished"] - r["started"]
+            for r in (single, left, right)
+        )
+    ):
+        raise ValueError("incomplete L4 speed or session evidence")
+
+
+def runtime(root, identity, reference):
     path = verified_path(root, "cuda/report.zip")
     with zipfile.ZipFile(path) as report:
         status = json.loads(report.read("preflight/verified.json"))
@@ -100,7 +130,22 @@ def runtime(root, identity):
         or hashlib.sha256(xml).hexdigest() != status["xml_sha256"]
     ):
         raise ValueError("invalid paired hardware evidence")
-    return family(status["gpu"].split(",")[0].strip())
+    gpu = status["gpu"].split(",")[0].strip()
+    if gpu == "NVIDIA L4":
+        speed = read(verified_path(reference, "speed-test.json"))
+        if root == reference and speed["cuda"] != status:
+            raise ValueError("L4 benchmark does not match the reference preflight")
+        check_l4(
+            speed,
+            status,
+            [
+                read(reference / "receipts/speed-test.json.json")["session"],
+                read(reference / "receipts/cuda/report.zip.json")["session"],
+                read(root / "receipts/cuda/report.zip.json")["session"],
+            ],
+        )
+        return "L4"
+    return family(gpu)
 
 
 def block(root, arm, offset):
@@ -218,7 +263,10 @@ def cross_trial(root, reference, arm):
     for offset in (1000, 25000):
         a, ra = block(reference, "ref" if arm == "base" else "original", offset)
         b, rb = block(root, arm, offset)
-        hardware = [runtime(reference, a["identity"]), runtime(root, b["identity"])]
+        hardware = [
+            runtime(reference, a["identity"], reference),
+            runtime(root, b["identity"], reference),
+        ]
         if arm == "bppo":
             for trial, name, info in ((root, "bppo", b), (reference, "original", a)):
                 card = read(verified_path(trial, f"data/{name}/306/model_card.json"))

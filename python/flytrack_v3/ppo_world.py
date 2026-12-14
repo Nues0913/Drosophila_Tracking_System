@@ -99,7 +99,7 @@ class PPOCollector(ParentCollector):
         self.speed_limit_acceleration = speed["limit_acceleration"]
         self.catchup_min_distance_m = speed["catchup_min_distance_m"]
         self.seen_occlusion = torch.zeros(self.rows, dtype=torch.bool, device=device)
-        self.applied = "applied_ratio" in config
+        self.applied = "applied_ratio" in config or "exploration" in config
         if self.applied:
             self.applied_previous = torch.zeros(self.rows, 2, device=device)
 

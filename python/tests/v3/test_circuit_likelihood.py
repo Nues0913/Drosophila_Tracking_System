@@ -12,6 +12,7 @@ from flytrack_v2.model import build_policy
 from flytrack_v2.train import ppo
 from flytrack_v2.train.config import read_yaml
 from flytrack_v3.circuit import PLASTIC
+from flytrack_v3.exploration import exploration_spec
 from flytrack_v3.ppo_likelihood import (
     applied_ratio,
     applied_spec,
@@ -270,7 +271,8 @@ def test_training_trace_uses_raw_valid_and_never_changes_policy_or_rollout(enabl
 
 
 @pytest.mark.slow
-def test_real_collector_across_critic_warmup_actor_steps_and_rest_refresh(monkeypatch):
+@pytest.mark.parametrize("scale", [False, True])
+def test_real_collector_across_critic_warmup_actor_steps_and_rest_refresh(monkeypatch, scale):
     """Fresh VO2 and four CPU worlds, no saved model or prior training state."""
     recipe = read_yaml(circuit_ppo.RECIPE)["stage1"]
     config = {k.removeprefix("model."): v for k, v in recipe.items() if k.startswith("model.")}
@@ -278,7 +280,11 @@ def test_real_collector_across_critic_warmup_actor_steps_and_rest_refresh(monkey
     teacher = build_policy("VO2", config).eval().requires_grad_(False)
     cfg = circuit_ppo.parameters(20, 48, epochs=1, minibatches=1)
     cfg.update(envs_per_instance=1, rows=4, rollout_steps=2, micro_batch=2)
-    cfg["applied_ratio"] = applied_spec()
+    width = policy.log_std.detach().clone()
+    if scale:
+        cfg["exploration"] = exploration_spec()
+    else:
+        cfg["applied_ratio"] = applied_spec()
     collector = PPOCollector(policy, teacher, cfg, 1234, torch.device("cpu"))
     # Force one reset within the first rollout and another at its boundary.
     resets = torch.tensor([[2], [1], [0], [0]])
@@ -302,7 +308,13 @@ def test_real_collector_across_critic_warmup_actor_steps_and_rest_refresh(monkey
         widths = []
         with policy.readout.register_forward_hook(lambda m, x, y: widths.append(len(y))):
             rollout, metrics, ratio = collect_applied(*args, **kwargs)
-        assert ratio.old.shape == (2, 4, 2)
+        if scale:
+            assert ratio is None
+            torch.testing.assert_close(kwargs["diagnostic_log_std"].exp(), width.exp() / 8)
+            assert torch.equal(policy.log_std, width)
+            assert torch.equal(teacher.log_std, width)
+        else:
+            assert ratio.old.shape == (2, 4, 2)
         assert collector.policy is policy and not hasattr(policy, "applied_previous")
         observed.append(widths)
         return rollout, metrics, ratio
@@ -313,6 +325,9 @@ def test_real_collector_across_critic_warmup_actor_steps_and_rest_refresh(monkey
             learner, critic, critic_optimizer, collector, generator, cfg, u
         )
         assert row["update"] == u + 1
+        assert "_distribution" not in vars(policy)
+        assert torch.equal(policy.log_std, width)
+        check_shares(row, True)
         assert circuit_ppo.step_count(learner.optimizer) == max(0, u - 19)
         assert circuit_ppo.step_count(critic_optimizer) == u - 17
         if u == 18:

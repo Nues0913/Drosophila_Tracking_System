@@ -37,6 +37,7 @@ from flytrack_v3.circuit import (
     load_circuit,
 )
 from flytrack_v3.deterministic import disable_tf32
+from flytrack_v3.exploration import exploration_spec, training_distribution
 from flytrack_v3.ordered import OrderedInference
 from flytrack_v3.plasticity import Fit, Plasticity
 from flytrack_v3.ppo_diagnostics import checkpoint_kl, replay_subset
@@ -215,6 +216,9 @@ def check_history(history, cfg, step):
     shaped = "approach_cost" in cfg
     if shaped and cfg["approach_cost"] != approach_spec():
         raise ValueError("unregistered approach cost")
+    scaled = "exploration" in cfg
+    if scaled and (cfg["exploration"] != exploration_spec() or shaped or "applied_ratio" in cfg):
+        raise ValueError("unregistered or mixed exploration study")
     applied = "applied_ratio" in cfg
     if applied and (shaped or cfg["applied_ratio"] != applied_spec()):
         raise ValueError("unregistered action likelihood or mixed comparisons")
@@ -226,7 +230,7 @@ def check_history(history, cfg, step):
     }
     actor = critic = 0
     for u, row in enumerate(history):
-        check_shares(row, applied)
+        check_shares(row, applied or scaled)
         # A prior --until may have produced an extra checkpoint at any update.
         if "checkpoint_approx_kl" in row or "checkpoint_kl_samples" in row:
             if (
@@ -315,7 +319,14 @@ def verify_checkpoint(saved, record, identity):
             raise ValueError("PPO optimizer counters disagree")
     collection = saved["collector"]
     verify_worlds(collection)
-    if "applied_ratio" in cfg:
+    if "exploration" in cfg and (
+        speed
+        or identity["variant"] != "VO2"
+        or identity["kl_reference"]["mode"] != "vo2"
+        or cfg != dict(parameters(256, 306), exploration=exploration_spec())
+    ):
+        raise ValueError("incompatible exploration checkpoint")
+    if "applied_ratio" in cfg or "exploration" in cfg:
         verify_applied_boundary(collection, cfg["rows"])
     if (
         len(collection["worlds"]) != 4
@@ -398,13 +409,48 @@ def matched_control(circuit, paths, ordinary):
 def learn(
     learner, critic, critic_optimizer, collector, gen, cfg, u, *, checkpoint_diagnostics=False
 ):
+    with training_distribution(learner.p, cfg) as diagnostic_log_std:
+        return _learn(
+            learner,
+            critic,
+            critic_optimizer,
+            collector,
+            gen,
+            cfg,
+            u,
+            checkpoint_diagnostics=checkpoint_diagnostics,
+            diagnostic_log_std=diagnostic_log_std,
+        )
+
+
+def _learn(
+    learner,
+    critic,
+    critic_optimizer,
+    collector,
+    gen,
+    cfg,
+    u,
+    *,
+    checkpoint_diagnostics,
+    diagnostic_log_std,
+):
     plan = schedule(u, cfg)
     for group in learner.optimizer.param_groups:
         group["lr"] = plan.actor_lr * group["relative_rate"]
     for group in critic_optimizer.param_groups:
         group["lr"] = plan.critic_lr
     ratio = None
-    if "applied_ratio" in cfg:
+    if diagnostic_log_std is not None:
+        rollout, collected, ratio = collect_applied(
+            collector,
+            cfg["rollout_steps"],
+            kickstart=steps_teacher(plan),
+            diagnostic_log_std=diagnostic_log_std,
+        )
+        if ratio is not None:
+            raise ValueError("exploration requires latent PPO ratios")
+    elif "applied_ratio" in cfg:
         rollout, collected, ratio = collect_applied(
             collector, cfg["rollout_steps"], kickstart=steps_teacher(plan)
         )
@@ -471,11 +517,12 @@ def configure_reward(cfg, args):
     if type(args.seed) is not int or args.seed not in range(1, 6):
         raise ValueError("seed outside registered set")
     applied = getattr(args, "applied_ratio", False)
-    if not args.approach_cost and not applied:
+    scaled = getattr(args, "small_exploration", False)
+    if not args.approach_cost and not applied and not scaled:
         return cfg
     if (
         args.speed_control is not None
-        or (applied and args.approach_cost)
+        or sum((applied, args.approach_cost, scaled)) > 1
         or args.parent != "VO2"
         or args.seed not in range(1, 6)
         or args.anchor != "vo2"
@@ -484,6 +531,8 @@ def configure_reward(cfg, args):
         or (args.chemical_factor, args.tau_factor, args.max_delta) != (1, 1, 0.25)
     ):
         raise ValueError("choose one comparison on the matched fixed-readout VO2 recipe")
+    if scaled:
+        return dict(cfg, exploration=exploration_spec())
     if applied:
         return dict(cfg, applied_ratio=applied_spec())
     return dict(cfg, approach_cost=approach_spec())
@@ -545,6 +594,8 @@ def run(args):
         raise ValueError("invalid development offset or checkpoint cadence")
     cfg = parameters(args.envs, args.updates, args.epochs, args.minibatches, args.lr)
     paired = None
+    if structural and getattr(args, "small_exploration", False):
+        raise ValueError("exploration study is restricted to the original VO2 graph")
     if structural:
         primary = load_circuit(args.models, REGISTRY, "VO2", args.seed, "cpu")
         main = restore_vectors(primary, args.match_main)
@@ -762,7 +813,8 @@ def run(args):
                     flush=True,
                 )
         elapsed += time.monotonic() - start
-        separation = check_replay(p, rollout, collector.tags)
+        with training_distribution(p, cfg):
+            separation = check_replay(p, rollout, collector.tags)
         del rollout
         actor, critic_steps = check_history(history, cfg, until)
         if (
@@ -853,6 +905,11 @@ def arguments(argv=None):
         "--match-main",
         type=Path,
         help="With --anchor structural-parent, inherit the VO2 reward and action likelihood.",
+    )
+    parser.add_argument(
+        "--small-exploration",
+        action="store_true",
+        help="Training only: use one eighth of both latent standard deviations for latent PPO.",
     )
     parser.add_argument(
         "--applied-ratio",

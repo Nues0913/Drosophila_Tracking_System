@@ -126,7 +126,7 @@ def verify_applied_boundary(collection, rows):
 
 
 @torch.no_grad()
-def applied_ratio(rollout, trace, log_std, contract):
+def applied_ratio(rollout, trace, log_std, contract, *, measure_only=False):
     """Derive the score after checking each transition, including terminal rows."""
     spec = applied_spec()
     if (
@@ -191,6 +191,17 @@ def applied_ratio(rollout, trace, log_std, contract):
     lower = (actual == low.float()) & (low > left) & active[..., None]
     upper = (actual == high.float()) & (high < right) & active[..., None]
     side = upper.to(torch.int8) - lower.to(torch.int8)
+    limited = side != 0
+    stats = dict(
+        speed_limited_share=limited[..., 0].float().mean(),
+        turn_limited_share=limited[..., 1].float().mean(),
+        either_limited_share=limited.any(-1).float().mean(),
+        both_limited_share=limited.all(-1).float().mean(),
+        disabled_share=(~active).float().mean(),
+    )
+    if measure_only:
+        # No tail scores enter the latent-ratio study, even during warmup.
+        return None, stats
     # Never evaluate logit or atanh at a global endpoint, including inactive
     # branches of torch.where. Use the center as a safe, unused placeholder.
     bound = torch.where(lower, low, high)
@@ -209,14 +220,6 @@ def applied_ratio(rollout, trace, log_std, contract):
         or (old.sum(-1)[active] < -80).any()
     ):
         raise ValueError("unsafe behavior likelihood")
-    limited = side != 0
-    stats = dict(
-        speed_limited_share=limited[..., 0].float().mean(),
-        turn_limited_share=limited[..., 1].float().mean(),
-        either_limited_share=limited.any(-1).float().mean(),
-        both_limited_share=limited.all(-1).float().mean(),
-        disabled_share=(~active).float().mean(),
-    )
     return AppliedLogRatio(point, side, sigma, old, active), stats
 
 
@@ -263,7 +266,7 @@ class _MotionRecorder:
 
 
 @torch.no_grad()
-def collect_applied(collector, steps, *, kickstart):
+def collect_applied(collector, steps, *, kickstart, diagnostic_log_std=None):
     policy = collector.policy
     original = collector.worlds
     decisions = _DecisionRecorder(policy)
@@ -283,7 +286,13 @@ def collect_applied(collector, steps, *, kickstart):
         raise ValueError("incomplete four-world action trace")
     applied = torch.cat([torch.stack(w.actual) for w in taps], dim=1)
     trace = list(zip(decisions.means, applied, decisions.active, strict=True))
-    ratio, stats = applied_ratio(rollout, trace, policy.log_std, policy.contract)
+    ratio, stats = applied_ratio(
+        rollout,
+        trace,
+        policy.log_std if diagnostic_log_std is None else diagnostic_log_std,
+        policy.contract,
+        measure_only=diagnostic_log_std is not None,
+    )
     previous = getattr(collector, "applied_previous", None)
     if previous is None:
         previous = torch.zeros_like(applied[0])

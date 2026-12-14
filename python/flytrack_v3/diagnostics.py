@@ -36,6 +36,9 @@ class DiagnosticWorld(V3World):
             self.agent_radius,
             self.target_radius,
         )
+        # _score tests the unrounded float64 distance. The public distance_m may
+        # be float32 and can turn a just-outside sample into an exact 2.0.
+        info["score_distance_m"] = distance.clone()
         info["substep_time"] = state["time"].clone()
         return info
 

@@ -127,7 +127,10 @@ class RecordActor:
 class Trace(Recorder):
     def step(self, action):
         result = super().step(action)
-        self.trace[-1]["after_d"] = result.info["distance_m"].clone()
+        distance = result.info["score_distance_m"]
+        if distance.dtype != torch.float64:
+            raise ValueError("expected the unrounded scoring distance")
+        self.trace[-1]["after_d"] = distance.clone()
         return result
 
 

@@ -121,3 +121,32 @@ def test_losing_half_gain_without_temporal_selectivity_is_not_enough():
     scores[0, :, 0] -= 51
     t[0] = 0.91
     assert not causal_gate(t, scores, 0.5)["eligible"]
+
+
+def test_score_boundary_uses_unrounded_distance_even_on_reset():
+    from unittest.mock import patch
+
+    from flytrack_v2.contracts import SensorContractV2
+    from flytrack_v3.diagnostics import DiagnosticWorld
+
+    from scripts.v3.odor_timing import classify
+
+    world = DiagnosticWorld(SensorContractV2(), 3, "normal", options={"episode_seconds": 0.05})
+    world.reset()
+    d = torch.tensor([2.0 - 1e-8, 2.0, 2.0 + 1e-8], dtype=torch.float64)
+    with patch.object(world, "_distance_bearing", return_value=(d, torch.zeros_like(d))):
+        result = world.step(torch.zeros(3, 2))
+    info = result.info
+    assert result.truncated.all()
+    assert info["distance_m"].dtype == torch.float32
+    assert info["distance_m"].tolist() == [2.0, 2.0, 2.0]
+    assert info["episode_within_distance_fraction"].tolist() == [1.0, 1.0, 0.0]
+    assert torch.equal(info["score_distance_m"], d)
+    assert info["score_distance_m"].dtype == torch.float64
+    d.zero_()
+    z = info["score_distance_m"][2].item()
+    distances = np.r_[np.full(240, 2.5), z, np.ones(959)]
+    row = dict(collision=False, steps=1200, within_distance_fraction=959 / 1200, success=False)
+    assert classify(row, distances) == ("too_far", 240)
+    with pytest.raises(ValueError, match="distance classification mismatch"):
+        classify(row, distances.astype(np.float32))

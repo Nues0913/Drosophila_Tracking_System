@@ -44,7 +44,7 @@ git rev-parse HEAD
 | --- | --- |
 | 本機 | 版本管理、資料檢查、CPU 測試、分析、文件、ROS 2 建置及開發短測。禁止 Gazebo 正式部署驗證，包括本機容器 |
 | **Google Colab（GPU 首選）** | 優先進行 GPU 環境檢查、基準量測、小規模試跑、訓練與批次評估 |
-| 其他線上 GPU 平台 | Colab 的可用時間、顯存、相容性或吞吐量不足時，依實測選擇可用平台，記錄更換原因與環境差異 |
+| 其他線上 GPU 平台 | 僅在 Colab CU 耗盡或達並發上限才用 GPUtw，首選 RTX 3090。逐台確認費用與釋放 |
 | 使用者另行指定的外部主機 | Gazebo 正式部署驗證，含配對及延遲回合。只使用本次獲指定的主機 |
 
 **每次進行 Gazebo 正式部署驗證前，先通知使用者並等候其提供本次主機。** 續跑、重試與換機均需再次通知。不得沿用上次的主機安排，亦不可自行在本機或 Colab 補跑。等待主機時照常推進不依賴它的工作。詳見[專案記憶](docs/v3/MEMORY.md)。
@@ -58,7 +58,7 @@ git rev-parse HEAD
 
 ### Colab CLI 作業順序
 
-依 [AGENTS.md 的 Colab 與 Google Drive 流程](AGENTS.md#colab-與-google-drive)操作。先在本機驗證 rclone 讀寫，再申請 T4。訓練期間定期同步 checkpoint，完成後核對存檔並釋放本次建立的資源。
+依 [AGENTS.md 的 Colab 與 Google Drive 流程](AGENTS.md#colab-與-google-drive)操作。先在暫存磁碟驗證 rclone 讀寫，再申請 A100，無空機時 G4。每台先過九項 CUDA。定期拉回暫存磁碟並核對，完成後立刻釋放本次 GPU，再備份至 Drive 讀回核對。
 
 ## 4. 實驗與自我檢核
 

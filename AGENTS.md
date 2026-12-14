@@ -6,7 +6,7 @@
 
 開始工作先讀 [專案記憶](docs/v3/MEMORY.md)。依使用者 2026-12-13 03:27（UTC+8）的指示，V3 研究問題是果蠅連接體本身是否學會追蹤、避碰與保持記憶。感測必須經由生物迴路，動作只讀指定下降神經元並作簡單映射。禁止直接感測旁路、外掛記憶、獨立控制器和部署時真值。Teacher、DAgger、PPO 只用於訓練。能調整的參數必須有生物解釋。驗收須包含神經元消融、迴路切斷與結構破壞，區分參與決策和必要性的證據。
 
-**重萃取子圖的採用由使用者決定。** 可重建既有圖、查核原始連線與做隔離研究。未獲使用者明確決定前，維持原稿的 `v2_cx_lat`，不把任何重萃取候選用於主線訓練、驗收、封存或部署。詳見[研究紀錄](docs/v3/子圖完整性研究.md)。
+**重萃取子圖的採用由使用者決定。** 2026-12-14 [方案 3](docs/v3/雙線試驗.md)僅授權 B 的種子 1 隔離試訓。 可重建既有圖、查核原始連線與做隔離研究。未獲使用者明確決定前，維持原稿的 `v2_cx_lat`，不把任何重萃取候選用於主線訓練、驗收、封存或部署。詳見[研究紀錄](docs/v3/子圖完整性研究.md)。
 
 **第 1 輪 R4 外掛 GRU 已撤銷主模型資格。** 禁止續訓、封存、部署或以它的結果抵充新主線驗收。保留歷史稽核材料及已凍結來源，改用新的協定、執行識別碼與獨立測試資料。此規則跨工作階段有效。
 
@@ -16,31 +16,20 @@
 
 ## Colab 與 Google Drive
 
-在專案根目錄用 `colab --auth=adc` 管理 Colab。Google Drive 由本機的 rclone 遠端 `flytrack:` 負責，沿用已保存的 OAuth 授權。跳過 `colab drivemount`。授權範圍為 `drive.file`，請用同一個 rclone 用戶端建立與讀取檔案。憑證留在本機，禁止上傳到 Colab、寫入 Git 或實驗日誌。
+2026-12-14 使用者指定新資源順序，優先於歷史 T4 工作紀錄。所有新大型資料、下載、暫存、讀回及存檔放在 `/mnt/temp-storage/test/<run-id>/`。先檢查實際掛載點、權限及空間，缺少掛載時禁止退回系統碟。每次執行各有獨立目錄。命令從本專案根目錄執行。憑證只留在本機，不得加入封存、Git、日誌或傳至 GPU 主機。
 
 ### 申請 GPU 前
 
-1. 用 `colab --auth=adc sessions` 記下現有執行階段。準備好程式、資料、相依套件與獨立的執行識別碼。
-2. 用 `rclone listremotes` 確認有 `flytrack:`。在 `flytrack:Drosophila_Tracking_System/v3/<run-id>/` 用 `rclone copyto` 上傳唯一命名的測試檔，下載到另一個本機路徑並比對 SHA-256，再用 `rclone deletefile` 清理該測試檔。失敗時先排查本機連線及設定，只有授權確實失效才請使用者重新授權。
-3. 讀寫驗證通過後，用 `SESSION="flytrack-v3-$(date -u +%Y%m%d-%H%M%S)"` 產生名稱，確認未占用再執行 `colab --auth=adc new --session "$SESSION" --gpu T4`。核對實際 GPU 型號，記錄建立成功的名稱及負責釋放的 agent。
+1. 用 `colab --auth=adc sessions` 記錄原清單。準備程式、資料、鎖定依賴及版本與雜湊。確認 `rclone listremotes` 有 `flytrack:`，沿用本機同一個 rclone 用戶端的 `drive.file` 授權，不用 `colab drivemount`。
+2. 對 `flytrack:Drosophila_Tracking_System/v3/<run-id>/` 用 `rclone copyto` 上傳唯一命名的小檔，下載到暫存磁碟另一個路徑並核對 SHA-256，最後用 `rclone deletefile` 清理該測試檔。先排查本機、限流及連線，只有授權確實失效才要求使用者重新授權。
+3. 使用 `SESSION="flytrack-v3-$(date -u +%Y%m%d-%H%M%S)"` 確認名稱未占用後，執行 `colab --auth=adc new --session "$SESSION" --gpu A100`。A100 無空機才改用 G4，不加 high-mem，不使用 T4、L4 或 H100。記錄實際 GPU、建立結果及釋放責任人。每台新機先關閉 TF32，通過九項 CUDA 回歸且零跳過才可開訓。同組配對使用同系列 GPU，換系列時重做該系列對照。先短測同卡兩至三個獨立工作，驗證穩定、顯存和吞吐量後才決定並發數，優先連跑已備妥的階段。
 
 ### 保存與續訓
 
-訓練期間由本機定期抓回已寫完的 checkpoint，依完成步數分目錄保存。每次都核對 Colab、本機與 Drive 讀回檔案的 SHA-256，保留上一份已驗證的 checkpoint。同步設定、進度、日誌和校驗碼，便於交接。
+- 由本機定期把已完成檔案下載到暫存磁碟，按階段及步數分開，核對遠端與本機 SHA-256、進度、seed、設定、版本及歷史前綴。保留前一份完整存檔。PPO 先保存同次第 20 步。鎖定的對照沿用每 48 步，新排程可用第 20、96、192、288、306 步。先核對完整存檔才可恢復。中斷後用同次已驗證本機副本，或重新核對 Drive 讀回副本後再傳回。
+- 階段連跑期間只需 GPU 端與本機兩端核對。完成、失敗或取消時，先拉回可用的完整成品、日誌、設定、校驗碼，核對兩端後立刻釋放 GPU。只停止本次確實建立且仍由自己負責的階段，用 `colab --auth=adc stop --session "$SESSION"`，再用 `colab --auth=adc sessions` 確認消失，禁止 `--all`。
+- 關機後才在本機以 `rclone copy` 或 `rclone copyto` 加 `--immutable --checksum` 備份成品至 Drive 並另路徑讀回逐檔比對 SHA-256。限流時保留本機資料並退避重試。不可讓 GPU 等待 Drive。交接列出每線識別碼、版本、存檔步數、位置、雜湊及未完成項目。每線釋放後用 `review.py to-agy` 向指定審查者回報。
 
-以下在本機執行。`REMOTE_CKPT` 和 `CKPT_SHA256` 分別是 Colab 上已完成的檔案路徑和該版本的 SHA-256。`LOCAL_CKPT` 是本次下載的新檔案路徑，`RUN_ID` 和 `STEP` 對應該次訓練及存檔步數。每步成功後再進行下一步。
+### GPUtw 備援
 
-```bash
-DRIVE_CKPT="flytrack:Drosophila_Tracking_System/v3/${RUN_ID}/${STEP}/checkpoint.pt"
-colab --auth=adc download --session "$SESSION" "$REMOTE_CKPT" "$LOCAL_CKPT"
-printf '%s  %s\n' "$CKPT_SHA256" "$LOCAL_CKPT" | sha256sum --check
-rclone copyto "$LOCAL_CKPT" "$DRIVE_CKPT" --immutable --checksum
-rclone copyto "$DRIVE_CKPT" "$LOCAL_CKPT.readback"
-printf '%s  %s\n' "$CKPT_SHA256" "$LOCAL_CKPT.readback" | sha256sum --check
-```
-
-續訓時從 Drive 下載已驗證的版本，核對 SHA-256、設定、seed 與進度，再用 `colab --auth=adc upload --session "$SESSION" "$LOCAL_CKPT" "$REMOTE_CKPT"` 傳回 Colab。交接時提供執行識別碼、Drive 路徑、校驗碼與最後完成步數。
-
-### 釋放資源
-
-完成後確認最後一次同步。同步失敗時先取回可用的完整檔案，保留本機副本供重試，避免讓 T4 閒置等待授權。成功、失敗或取消時，只對本次確實建立且仍由自己負責的執行階段執行 `colab --auth=adc stop --session "$SESSION"`，再用 `colab --auth=adc sessions` 確認已消失。禁止使用 `--all` 或中斷其他任務。
+僅在 Colab 運算單位耗盡或達並發上限時使用。依本機 `herdr-mointor/GPUTW_README.md` 與 `gputw.py`，首選 RTX 3090 24 GB，範本 `36baab09-501e-4594-a2f8-f5285c33b007`。不傳任何金鑰或憑證。拉檔核對後即單台 delete，透過 check 確認零台計費中。不得碰他人資源，若有其他既有工作就核對回到原清單並報告。餘額不足不重試扣費，不自行加值。

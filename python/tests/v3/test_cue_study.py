@@ -130,6 +130,7 @@ def test_early_reset_ignores_only_later_episodes_and_keeps_live_prefix_checks(mo
                 contact_code=collision.int(),
                 substep_time=self.zero + self.t * 0.05,
                 distance_m=self.zero + 1.5,
+                score_distance_m=self.zero.double() + 1.5,
                 bearing_rad=self.zero,
                 occluded=self.zero.bool(),
             )

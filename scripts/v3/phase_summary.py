@@ -13,7 +13,7 @@ from scripts.v3.phase_common import MODELS, N, arms, checked_files
 from scripts.v3.phase_decision import analyze, bundle, sample
 from scripts.v3.phase_gate import duration
 from scripts.v3.phase_pairs import comparisons, matrix, trace
-from scripts.v3.phase_response import pathways, propagation
+from scripts.v3.phase_response import identical_speed, pathways, propagation
 
 
 def check_gate(a, b):
@@ -213,6 +213,7 @@ def reproduce(root, sealed):
         qa=integrity,
         transmission=timing,
         topology=pathways(sealed, timing),
+        matched_inputs=identical_speed(root, weights, ids),
         outcomes=outcomes,
         saturation=instrumental(root),
         silence=acute(root),

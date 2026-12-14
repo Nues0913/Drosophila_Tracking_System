@@ -229,3 +229,73 @@ def pathways(sealed, response):
                 raise ValueError("unverified projection")
             out[family] = dict(n=len(labels), edges=len(pre), direct=edges, hops=layers)
     return out
+
+
+def identical_speed(root, weights, bodies):
+    """Exploratory paired check before closed-loop state divergence. Has no role in the gate."""
+    from scripts.v3.phase_pairs import speed_parts
+
+    cells = []
+    for i in range(4):
+        same = {}
+        token = None
+        for model in ("ap", "a3"):
+            meta, packet = sample(root, model, "baseline", i)
+            with packet as z:
+                report = meta["report"]
+                if token is not None and report["stimulus"] != token:
+                    raise ValueError("different stimuli")
+                token = report["stimulus"]
+                commands = z["command"]
+                rates = z["dn"]
+                latent = z["latent"]
+                mask = np.ones((N, 60), dtype=bool)
+                data = {}
+                for key, stimulus, side, when in [
+                    ("strong", "strength", 0, slice(None)),
+                    ("weak", "strength", 1, slice(None)),
+                    ("matched", "placebo", 0, slice(None)),
+                    ("inward", "motion", 0, slice(None)),
+                    ("outward", "motion", 1, slice(None)),
+                    ("inward_end", "motion", 0, slice(-1, None)),
+                    ("outward_end", "motion", 1, slice(-1, None)),
+                ]:
+                    j = PAIRS.index(stimulus)
+                    parts = speed_parts(
+                        dict(x=rates[j, :, :, side], latent=latent[j, :, :, side], live=mask),
+                        weights,
+                        bodies,
+                    )
+                    parts["speed"] = commands[j, :, :, side, 0]
+                    parts["turn_abs"] = np.abs(commands[j, :, :, side, 1])
+                    data[key] = {
+                        k: val[:, when].mean(1, dtype=np.float64) for k, val in parts.items()
+                    }
+                hold = z["intact_hold"]
+                for key, start, stop in (("no_odor_0_4", 0, 80), ("no_odor_8_30", 160, 600)):
+                    data[key] = {
+                        "speed": hold[:, :, start:stop, 0].mean((1, 2), dtype=np.float64),
+                        "turn_abs": np.abs(hold[:, :, start:stop, 1]).mean(
+                            (1, 2), dtype=np.float64
+                        ),
+                    }
+                same[model] = data
+        cells.append(same)
+    res = {}
+    for name, idx in (("all", range(4)), ("wind", (0, 1)), ("v1compat", (2, 3))):
+        result = {}
+        for key, values in cells[0]["ap"].items():
+            result[key] = {}
+            for metric in values:
+                a, b = (
+                    np.concatenate([cells[c][m][key][metric] for c in idx]) for m in ("ap", "a3")
+                )
+                result[key][metric] = dict(
+                    n=len(a),
+                    ap=float(a.mean()),
+                    a3=float(b.mean()),
+                    delta=float((b - a).mean()),
+                    lower_count=int((b < a).sum()),
+                )
+        res[name] = result
+    return res

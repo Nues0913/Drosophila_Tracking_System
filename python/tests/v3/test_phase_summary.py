@@ -223,3 +223,42 @@ def test_aggregate_contacts_keep_censoring_and_reverse_outcomes_separate():
     result = sensitivity(data, "ap")
     assert result["intact"] == {"target": 2}
     assert result["turn_lag"] == {"too_far": 1, "success": 1}
+
+
+def test_open_loop_speed_comparison_uses_equal_inputs_and_same_rate_scale(monkeypatch):
+    from contextlib import nullcontext
+
+    import torch
+    from flytrack_v3.circuit import STEER
+
+    from scripts.v3 import phase_response
+
+    ids = [b for both in STEER.values() for b in both]
+    source = dict()
+    weights = {
+        "readout.rate_mean": torch.zeros(10),
+        "readout.rate_scale": torch.ones(10),
+        "readout.speed_weight": torch.tensor([1.0, -1.0]),
+        "readout.speed_bias": torch.tensor(0.0),
+    }
+    for model in ("ap", "a3"):
+        v = 0.0 if model == "ap" else 0.1
+        z = np.zeros((7, 64, 60, 2, 2), dtype=float)
+        z[..., 0] = -v
+        dn = np.zeros((7, 64, 60, 2, 10))
+        dn[..., ids.index(STEER["DNb05"][0])] = v
+        result = {
+            "command": np.full_like(z, 0.23 - v / 10),
+            "dn": dn,
+            "latent": z,
+            "intact_hold": np.full((64, 2, 600, 2), 0.23 - v / 10),
+        }
+        source[model] = ({"report": {"stimulus": "same"}}, nullcontext(result))
+    monkeypatch.setattr(phase_response, "sample", lambda root, m, block, i: source[m])
+    q = phase_response.identical_speed(None, weights, ids)
+    assert q["all"]["strong"]["speed"]["lower_count"] == 256
+    assert q["wind"]["no_odor_8_30"]["speed"]["delta"] == pytest.approx(-0.01)
+    assert q["all"]["inward_end"]["DNb05"]["delta"] == pytest.approx(-0.1)
+    source["a3"][0]["report"]["stimulus"] = "different"
+    with pytest.raises(ValueError):
+        phase_response.identical_speed(None, weights, ids)

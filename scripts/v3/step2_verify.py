@@ -53,8 +53,9 @@ def audit_replay(card):
     return summary
 
 
-def unpack(root, arm, step):
-    path, receipt = verify_receipt(root, f"{arm}-{step}")
+def unpack(root, arm, step, *, unit=None):
+    """For longer rollouts, archives use equivalent units and cards use real updates."""
+    path, receipt = verify_receipt(root, f"{arm}-{step if unit is None else unit}")
     with zipfile.ZipFile(path) as z:
         card = json.loads(sealed_read(z, receipt, "model_card.json"))
         weights = torch.load(

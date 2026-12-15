@@ -488,7 +488,14 @@ def report(root, arm, out):
     torch.set_num_threads(1)
     rev = (root / "revision").read_text().strip()
     c = model_for(root)
-    dynamics, endpoint, vectors = identity(root, arm, rev, c)
+    return measure_packet(root, out, arm, rev, c, identity(root, arm, rev, c), PANELS)
+
+
+@torch.no_grad()
+def measure_packet(root, out, arm, rev, c, verified, panels):
+    """Use the same trace, actuator and scenario checks after endpoint verification."""
+    dynamics, endpoint, vectors = verified
+    n_cells = sum(map(len, panels.values()))
     filename, receipt = verify_receipt(root, arm + "-eval")
     records = {}
     results = {}
@@ -507,10 +514,10 @@ def report(root, arm, out):
             and summary["inputs"] == dict(frozen=c.initial_frozen, dynamics=dynamics)
             and summary["tf32"] is False
             and len(summary["stimuli"]) == 4
-            and len(summary["cells"]) == 10,
+            and len(summary["cells"]) == n_cells,
             "mismatched evaluation",
         )
-        for offset, panel in PANELS.items():
+        for offset, panel in panels.items():
             samples = {}
             order = []
             with zipfile.ZipFile(
@@ -569,7 +576,7 @@ def report(root, arm, out):
             records[str(offset)] = order
             results[str(offset)] = {world: metrics(*data) for world, data in samples.items()}
         stimuli = [stimulus(c.policy, z, i) for i in range(4)]
-    require(sum(map(len, records.values())) == 2560, "incomplete model")
+    require(sum(map(len, records.values())) == n_cells * 4 * N, "incomplete model")
     return write_new(
         out / "model.json",
         dict(
@@ -583,19 +590,19 @@ def report(root, arm, out):
             stimuli=stimuli,
             scores=results,
             episodes=records,
-            grids={str(v): file_sha256(out / f"{v}.zip") for v in PANELS},
+            grids={str(v): file_sha256(out / f"{v}.zip") for v in panels},
         ),
     )
 
 
-def compare_pair(out, left, right, raw, plan):
+def compare_pair(out, left, right, raw, plan, *, panels=PANELS):
     a, b = raw[left], raw[right]
     reports = {}
     phys = {}
-    for offset in PANELS:
+    for offset in panels:
         paths = [[out / m / f"{offset}.zip"] for m in (left, right)]
         v = compare(*paths, range_audit=offset == 1000, wind_replication=offset == 25000)
-        if offset == 47000:
+        if offset not in (1000, 25000):
             one, two = [load_grid(paths[i])[0] for i in (0, 1)]
             for world, d in v["worlds"].items():
                 for case in CONDITIONS:
@@ -640,17 +647,23 @@ def compare_pair(out, left, right, raw, plan):
 
 
 def compare_all(root, out):
+    pairs = (("vo2", MODELS[1:]), ("original", MODELS[2:]), ("a3", MODELS[3:]))
+    return compare_models(root, out, MODELS, PANELS, pairs)
+
+
+def compare_models(root, out, arms, panels, pairs):
+    """Use the original six gates only on the primary VO2 block."""
     plan = plan_resampling()
     models = {}
     stimuli = None
-    for m in MODELS:
+    for m in arms:
         r = read(out / m / "model.json")
         _, receipt = verify_receipt(root, m + "-eval", full=False)
         require(
             r["arm"] == m
             and r["archive"] == receipt["sha256"]
             and r["revision"] == (root / "revision").read_text().strip()
-            and all(file_sha256(out / m / f"{off}.zip") == r["grids"][str(off)] for off in PANELS),
+            and all(file_sha256(out / m / f"{off}.zip") == r["grids"][str(off)] for off in panels),
             "wrong report inputs",
         )
         models[m] = r
@@ -660,9 +673,9 @@ def compare_all(root, out):
         require(same == stimuli, "unmatched sensory stimuli")
     require(len({(r["device"], r["torch"]) for r in models.values()}) == 1, "different hardware")
     results = {}
-    for left, candidates in (("vo2", MODELS[1:]), ("original", MODELS[2:]), ("a3", MODELS[3:])):
+    for left, candidates in pairs:
         for right in candidates:
-            pair = compare_pair(out, left, right, models, plan)
+            pair = compare_pair(out, left, right, models, plan, panels=panels)
             name = left + "-to-" + right
             digest = write_new(out / "pairs" / (name + ".json"), pair)
             results[name] = dict(sha256=digest, six=pair["six"], effects=pair["effects"])
@@ -675,7 +688,7 @@ def compare_all(root, out):
                 unit="paired episode seed within motion; aligned across worlds",
                 confidence=0.95,
             ),
-            models={m: file_sha256(out / m / "model.json") for m in MODELS},
+            models={m: file_sha256(out / m / "model.json") for m in arms},
             comparisons=results,
         ),
     )

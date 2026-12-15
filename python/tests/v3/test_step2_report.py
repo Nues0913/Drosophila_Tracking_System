@@ -81,11 +81,19 @@ def test_five_step_recovery_and_censoring_remain_distinct():
     both = report.angle_summary([one, dict(one, range_bin=5)])
     assert both["order"] == dict(turn_only=1, turn_first=1)
     assert both["both_observed"] == 1 and both["median_heading_lead_s"] == 0.25
-    observed = dict(reached_visible=True, regained_s=4.0, reacquisition_censored=False)
-    short = dict(reached_visible=False, regained_s=None, reacquisition_censored=None)
-    right = dict(reached_visible=True, regained_s=None, reacquisition_censored=True)
+    observed = dict(steps=1200, regained_s=4.0, reacquisition_censored=False)
+    short = dict(steps=758, regained_s=None, reacquisition_censored=None)
+    right = dict(steps=1200, regained_s=None, reacquisition_censored=True)
     assert report.visible_summary([observed, short, right]) == dict(
-        n=3, eligible=2, observed=1, censored=1, missing=1, regained4=1, mean_s=4.0
+        n=3,
+        eligible=2,
+        ended_at_boundary=0,
+        aligned_at_boundary=0,
+        observed=1,
+        censored=1,
+        missing=1,
+        regained4=1,
+        mean_s=4.0,
     )
 
 
@@ -227,3 +235,15 @@ def test_two_rollback_origins_must_restore_the_same_visible_and_occluded_actor()
     wrong["strata"]["occluded"]["rescued"] = {"steps": 9}
     with pytest.raises(ValueError, match="stratified"):
         audit_replay(dict(replay=wrong, stage1_replay=x))
+
+
+def test_post_physics_alignment_at_exactly_38_seconds_keeps_terminal_episode_in_denominator():
+    row = dict(steps=760, regained_s=0.0, reacquisition_censored=False)
+    x = report.visible_summary([row])
+    assert (
+        x["eligible"] == x["regained4"] == x["ended_at_boundary"] == x["aligned_at_boundary"] == 1
+    )
+    earlier = dict(row, regained_s=None, reacquisition_censored=None)
+    assert report.visible_summary([earlier])["eligible"] == 0
+    with pytest.raises(ValueError, match="sentinel"):
+        report.visible_summary([dict(row, reacquisition_censored=True)])

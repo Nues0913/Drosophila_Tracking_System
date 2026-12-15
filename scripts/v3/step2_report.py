@@ -124,10 +124,21 @@ def angle_summary(events):
 
 
 def visible_summary(rows):
+    # The world checks the post-physics bearing at 38.0 s, even on a terminal step.
+    # Having another visible action is a separate question from entering the metric.
+    for r in rows:
+        require(
+            (r["regained_s"] is not None) == (r["reacquisition_censored"] is False),
+            "invalid reacquisition sentinel",
+        )
     vals = [r["regained_s"] for r in rows if r["regained_s"] is not None]
     return dict(
         n=len(rows),
-        eligible=sum(r["reached_visible"] for r in rows),
+        eligible=sum(r["reacquisition_censored"] is not None for r in rows),
+        ended_at_boundary=sum(
+            r["steps"] == STOP and r["reacquisition_censored"] is not None for r in rows
+        ),
+        aligned_at_boundary=sum(s == 0 for s in vals),
         observed=len(vals),
         censored=sum(r["reacquisition_censored"] is True for r in rows),
         missing=sum(r["reacquisition_censored"] is None for r in rows),
@@ -199,7 +210,7 @@ def summarize_traces(p, rows, t):
                 tracking_600=float(hit[START:STOP].sum() / 600),
                 recorder_600=r["fixed_window_tracking"],
                 event=one,
-                reached_visible=r["steps"] > STOP,
+                post_occlusion_action=r["steps"] > STOP,
                 regained_s=r["reacquisition_time_s"],
                 reacquisition_censored=r["reacquisition_censored"],
                 contact_phase=r["contact_phase"],

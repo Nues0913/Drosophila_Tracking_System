@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from scripts.v3.motion_archive import DETECT, causal_means, odor_features
+from scripts.v3.motion_archive import causal_means, odor_features
 from scripts.v3.motion_probe import TOLERANCE, basic, concordance, decompose, paired_stats, ridge
 from scripts.v3.phase_probe import PAIRS
 from scripts.v3.step2_report import require
@@ -114,7 +114,7 @@ def controlled(a, seeds, motor):
     odor = odor_features(raw)
     matched = np.all(np.abs(odor[:, 0, :2] - odor[:, 1, :2]) <= TOLERANCE[2], axis=1)
     matched &= odor[:, 0, 2] == odor[:, 1, 2]
-    absent = raw.max(axis=(1, 2)) <= DETECT
+    absent = ~odor[:, :, 2].astype(bool).any(axis=1)
     fields = dict(
         mean=delta.mean(1),
         last=delta[:, -1],

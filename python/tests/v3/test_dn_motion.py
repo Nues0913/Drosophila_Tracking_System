@@ -56,6 +56,13 @@ def test_odor_rule_exactly_respects_raw_detection_and_bilateral_history():
         archive.odor_features(-x)
 
 
+def test_detection_agrees_with_teacher_at_nearest_float32():
+    # The nearest float32 to 0.001 is *above* the teacher's float64 threshold.
+    x = np.float32(0.001)
+    vals = np.array([[x, 0], [0, np.nextafter(x, np.float32(0))]], dtype=np.float32)
+    assert archive.odor_features(vals)[:, 2].tolist() == [1.0, 0.0]
+
+
 def test_history_excludes_now_future_and_previous_episode():
     a = np.arange(200, dtype=float).reshape(2, 100, 1)
     row = np.array([1])

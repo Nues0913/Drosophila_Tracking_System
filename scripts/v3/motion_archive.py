@@ -12,11 +12,12 @@ from zipfile import ZipFile
 import numpy as np
 import torch
 from flytrack_core.contracts import file_sha256
+from flytrack_v3.chemistry import DETECT
 from flytrack_v3.circuit import FROZEN_VERSION, SPEED, STEER, WORLD_VERSION
 
 from scripts.v3.circuit_compare import CONDITIONS, validate
 from scripts.v3.circuit_world import episode_numbers, settings
-from scripts.v3.odor_timing import CELLS, START, STOP
+from scripts.v3.odor_timing import CELLS, START, STOP, odor_detected
 from scripts.v3.phase_pairs import check_actions
 from scripts.v3.phase_probe import PAIRS
 from scripts.v3.step2_eval import MODELS, PANELS, N
@@ -24,7 +25,6 @@ from scripts.v3.step2_report import check_trace, model_for, require, sealed_read
 
 EVIDENCE = "7ba334624944d12cf78def04bc009f95b70103cf22e87a677719fd655d94cc22"
 REV = "6bf0000c37b42c47bd69cfad99be8534ae94836b"
-DETECT = 0.001
 PAST = (5, 20, 40)
 CASES = ("occlusion", "normal")
 
@@ -94,7 +94,7 @@ def odor_features(a):
     return np.concatenate(
         (
             np.log1p(a.astype(float) / DETECT),
-            (a.max(axis=-1, keepdims=True) > DETECT).astype(float),
+            odor_detected(a)[..., None].astype(float),
         ),
         axis=-1,
     )

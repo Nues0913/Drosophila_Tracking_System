@@ -195,14 +195,14 @@ def _motions(source, off, world, panel):
     return keys, {k: np.concatenate([trace[k] for _, trace in data]) for k in data[0][1]}
 
 
-def common_support(root, out):
+def common_support(root, out, *, models=MODELS, panels=PANELS):
     """Use only completed, already checked trajectories. No effect on qualification."""
     torch.set_num_threads(1)
     evidence = read(out / "comparisons.json")
     pairs = {}
     with ExitStack() as stack:
         sources = {}
-        for arm in MODELS[1:]:
+        for arm in models[1:]:
             path, receipt = verify_receipt(root, arm + "-eval")
             model = out / arm / "model.json"
             require(
@@ -211,10 +211,10 @@ def common_support(root, out):
                 "wrong trace source",
             )
             sources[arm] = (stack.enter_context(zipfile.ZipFile(path)), receipt)
-        for off, panel in PANELS.items():
+        for off, panel in panels.items():
             for world in sorted({w for w, _ in panel}):
                 order, base = _motions(sources["a3"], off, world, panel)
-                for arm in MODELS[2:]:
+                for arm in models[2:]:
                     keys, trace = _motions(sources[arm], off, world, panel)
                     require(keys == order, "paired order changed")
                     pairs.setdefault(arm, {}).setdefault(str(off), {})[world] = common_deltas(

@@ -252,9 +252,9 @@ def metrics(rows, measures, matched):
     )
 
 
-def plan_resampling():
+def plan_resampling(seed=SEED):
     """Common sample indices across models, conditions and both worlds within motion."""
-    rng = np.random.default_rng(SEED)
+    rng = np.random.default_rng(seed)
     return {
         motion: rng.multinomial(N, np.full(N, 1 / N), size=REPS).astype(float)
         for motion in ("curved", "wander")
@@ -492,7 +492,7 @@ def report(root, arm, out):
 
 
 @torch.no_grad()
-def measure_packet(root, out, arm, rev, c, verified, panels):
+def measure_packet(root, out, arm, rev, c, verified, panels, *, bias_audit=None, details=None):
     """Use the same trace, actuator and scenario checks after endpoint verification."""
     dynamics, endpoint, vectors = verified
     n_cells = sum(map(len, panels.values()))
@@ -546,6 +546,7 @@ def measure_packet(root, out, arm, rev, c, verified, panels):
                         and meta["split"] == "development"
                         and meta["parent"] == c.parent_digest
                         and meta["frozen"] == c.initial_frozen
+                        and meta.get("bias_audit") == bias_audit
                         and meta["dynamics"] == dynamics
                         and meta["vectors"] == vectors
                         and meta["episodes"] == receipt["inner"][key + "/episodes.jsonl"]
@@ -566,6 +567,8 @@ def measure_packet(root, out, arm, rev, c, verified, panels):
                     }
                     t["odor"] = np.load(io.BytesIO(payload(key + "/odor.npy")), allow_pickle=False)
                     per, behavior = summarize_traces(c.policy, rows, t)
+                    if details is not None:
+                        details(per, t)
                     matched = matched_events(rows, t)
                     if world not in samples:
                         samples[world] = ([], [], [])
@@ -651,9 +654,9 @@ def compare_all(root, out):
     return compare_models(root, out, MODELS, PANELS, pairs)
 
 
-def compare_models(root, out, arms, panels, pairs):
+def compare_models(root, out, arms, panels, pairs, *, seed=SEED):
     """Use the original six gates only on the primary VO2 block."""
-    plan = plan_resampling()
+    plan = plan_resampling(seed)
     models = {}
     stimuli = None
     for m in arms:
@@ -684,7 +687,7 @@ def compare_models(root, out, arms, panels, pairs):
         dict(
             intervals=dict(
                 reps=REPS,
-                seed=SEED,
+                seed=seed,
                 unit="paired episode seed within motion; aligned across worlds",
                 confidence=0.95,
             ),

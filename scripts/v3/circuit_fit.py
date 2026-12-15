@@ -158,10 +158,19 @@ def objective(policy, data, labels, idx, strata, burn):
 
 
 @torch.no_grad()
-def rollback(circuit, origin, data, cfg, labels, weights):
+def rollback(circuit, origin, data, cfg, labels, weights, *, bias_origin=None):
     """Swap only the core on fixed inputs. Report both strata and require exact rescue."""
     p = circuit.policy
     updated = changes(p)
+    bias = None
+    if bias_origin is not None:
+        bias = p.core.bias.detach().clone()
+        if (
+            bias_origin.shape != bias.shape
+            or bias_origin.dtype != bias.dtype
+            or not torch.isfinite(bias_origin).all()
+        ):
+            raise ValueError("invalid bias rollback")
     burn = cfg.burn
     idx, strata = stratified(data, burn)
     if not torch.equal(weights > 0, data["live"]):
@@ -170,14 +179,22 @@ def rollback(circuit, origin, data, cfg, labels, weights):
         current, after = objective(p, data, labels, idx, strata, burn)
         try:
             install(p, origin)
+            if bias is not None:
+                p.core.bias.copy_(bias_origin)
             original, before = objective(p, data, labels, idx, strata, burn)
         finally:
             install(p, updated)
+            if bias is not None:
+                p.core.bias.copy_(bias)
         rescued, restored = objective(p, data, labels, idx, strata, burn)
     if mode.calls != 3 * data["code"].shape[1] * p.core.substeps:
         raise ValueError("incomplete recurrent replay audit")
     torch.testing.assert_close(rescued, current, atol=0, rtol=0)
-    if after != restored or fingerprint(changes(p)) != fingerprint(updated):
+    if (
+        after != restored
+        or fingerprint(changes(p)) != fingerprint(updated)
+        or (bias is not None and not torch.equal(bias, p.core.bias))
+    ):
         raise ValueError("inexact rescue")
     delta = (current - original).abs()
     by = {}

@@ -127,8 +127,14 @@ def measure(c, record, arm, weights, out, revision, panels):
     cfg, _ = settings()
     p = c.policy.eval().requires_grad_(False)
     initial = identity(p)
+    inputs = initial
     if initial["frozen"] != c.initial_frozen:
-        raise ValueError("altered readout")
+        from scripts.v3.wave2_bias import active, evaluation_key
+
+        if arm != "bias" or not active(record):
+            raise ValueError("altered readout")
+        key = evaluation_key(c, record)
+        inputs = dict(frozen=key["bias_audit"]["restored"], dynamics=key["dynamics"])
     counts = {}
     stimuli = {}
     for offset, cells in panels.items():
@@ -181,7 +187,7 @@ def measure(c, record, arm, weights, out, revision, panels):
             revision=revision,
             device=torch.cuda.get_device_name(),
             torch=str(torch.__version__),
-            inputs=initial,
+            inputs=inputs,
             matmuls=mode.calls,
             tf32=False,
             cells=counts,

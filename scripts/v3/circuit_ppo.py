@@ -25,7 +25,7 @@ from flytrack_v2.train.ppo import (
     ppo_update,
     steps_teacher,
 )
-from flytrack_v3 import ppo_guidance, ppo_wave
+from flytrack_v3 import ppo_guidance, ppo_wave, ppo_wave2
 from flytrack_v3.circuit import (
     FROZEN_VERSION,
     PLASTIC,
@@ -66,7 +66,7 @@ from scripts.v3.circuit_factor import (
 )
 from scripts.v3.circuit_fit import restore_vectors, rollback
 from scripts.v3.circuit_gate import qualified_start, verify_qualification
-from scripts.v3.circuit_io import save_state, write_new
+from scripts.v3.circuit_io import read, save_state, write_new
 from scripts.v3.circuit_world import DEV
 
 ALGORITHM = "circuit-recurrent-ppo"
@@ -117,10 +117,14 @@ def parameters(envs, updates, epochs=4, minibatches=8, actor_lr=3e-4):
     return cfg
 
 
-def separate(p, teacher, critic, optimizer, *, speed_study=False):
+def separate(p, teacher, critic, optimizer, *, speed_study=False, bias_study=False):
     """Reject aliasing and externally trainable actor parameters."""
     ids = {id(x) for x in p.parameters()}
+    if speed_study and bias_study:
+        raise ValueError("one additional group only")
     names = (*PLASTIC, SPEED_GROUP) if speed_study else PLASTIC
+    if bias_study:
+        names = (*PLASTIC, ppo_wave2.BIAS)
     expected = {id(x) for name, x in p.named_parameters() if name in names}
     learned = {id(x) for x in p.parameters() if x.requires_grad}
     received = {id(x) for g in optimizer.param_groups for x in g["params"]}
@@ -216,6 +220,9 @@ def check_history(history, cfg, step):
     wave = cfg.get("wave1", {}).get("arm")
     if "wave1" in cfg and cfg != ppo_wave.configure(parameters(256, 306), wave):
         raise ValueError("noncanonical wave PPO settings")
+    second = cfg.get("wave2", {}).get("arm")
+    if "wave2" in cfg and cfg != ppo_wave2.configure(parameters(256, 306), second):
+        raise ValueError("noncanonical Wave 2 configuration")
     treatment = ppo_guidance.check_guidance(cfg, parameters(256, 306)) if "step2" in cfg else None
     shaped = "approach_cost" in cfg
     if shaped and cfg["approach_cost"] != approach_spec():
@@ -257,6 +264,7 @@ def check_history(history, cfg, step):
             raise ValueError("inconsistent training reward accounting")
         plan = ppo_wave.plan(cfg, u)
         ppo_wave.validate_metrics(row, wave, plan.actor_on)
+        ppo_wave2.validate_metrics(row, second, plan.actor_on, cfg)
         elapsed_steps = ppo_wave.units(cfg, u + 1) * 32 if wave else (u + 1) * cfg["rollout_steps"]
         ppo_guidance.check_metrics(row, treatment, plan, cfg)
         epochs = int(row["epochs_run"])
@@ -280,12 +288,17 @@ def verify_checkpoint(saved, record, identity):
     step = saved["step"]
     speed = identity["algorithm"] == SPEED_STUDY
     names = {*PLASTIC, SPEED_GROUP} if speed else set(PLASTIC)
+    second = "wave2" in identity["config"]
+    bias = second and identity["config"]["wave2"]["arm"] == "bias" and step > 20
+    if bias:
+        names.add(ppo_wave2.BIAS)
     if (
         identity.get("world_version") != WORLD_VERSION
         or identity.get("frozen_version") != FROZEN_VERSION
         or saved["identity"] != identity
         or record["identity"] != identity
-        or identity["algorithm"] not in (ALGORITHM, SPEED_STUDY, ppo_wave.ALGORITHM)
+        or identity["algorithm"]
+        not in (ALGORITHM, SPEED_STUDY, ppo_wave.ALGORITHM, ppo_wave2.ALGORITHM)
         or identity["study"] != (STUDY if speed else "circuit-development")
         or set(saved["weights"]) != names
         or record["step"] != step
@@ -295,8 +308,31 @@ def verify_checkpoint(saved, record, identity):
         raise ValueError("mismatched PPO provenance")
     cfg = identity["config"]
     wave = "wave1" in cfg
+    if second != (identity["algorithm"] == ppo_wave2.ALGORITHM):
+        raise ValueError("Wave 2 identity mismatch")
+    if second:
+        if (
+            step not in (20, 96, 192, 288, 306)
+            or not record["audit"]["signed_graph_unchanged"]
+            or not record["audit"]["neutral"]["finite_64s"]
+            or not record["privilege_check"]["privileged_removed"]
+            or record["privilege_check"]["action_error"] != 0
+            or record["replay"]["restoration_error"] != 0
+            or record["stage1_replay"]["restoration_error"] != 0
+        ):
+            raise ValueError("incomplete Wave 2 control checks")
+        if bias:
+            from scripts.v3.wave2_bias import verify_bias
+
+            verify_bias(saved, record)
+        elif (
+            record["audit"]["neutral"]["frozen"] != identity["frozen"]
+            or record["audit"]["neutral"]["dynamics"] != record["dynamics"]
+            or "factor_replay" in record
+        ):
+            raise ValueError("changed frozen endpoint")
     if wave != (identity["algorithm"] == ppo_wave.ALGORITHM) or (
-        wave
+        (wave or second)
         and (
             identity["original"] != ppo_wave.DYNAMICS
             or identity["kl_reference"]
@@ -315,7 +351,7 @@ def verify_checkpoint(saved, record, identity):
         != cfg["rows"] * ppo_wave.update_config(cfg, step - 1)["rollout_steps"]
     ):
         raise ValueError("missing final-policy KL")
-    if ("step2" in cfg or wave) and (
+    if ("step2" in cfg or wave or second) and (
         speed
         or identity["variant"] != "VO2"
         or identity["seed"] != 1
@@ -516,9 +552,12 @@ def _learn(
     applied = ratio is not None and plan.actor_on
     update = update_applied if applied else ppo_update
     extra = {"action_log_ratio": ratio} if applied else {}
-    if ("step2" in cfg or arm == "advisor") and plan.actor_on:
+    second = cfg.get("wave2", {}).get("arm")
+    if (
+        "step2" in cfg or arm == "advisor" or second in ("speed_contrast", "conflict")
+    ) and plan.actor_on:
         update = ppo_guidance.guided_update
-        extra = dict(objective=arm or cfg["step2"]["arm"], tags=collector.tags)
+        extra = dict(objective=arm or second or cfg["step2"]["arm"], tags=collector.tags)
     metrics = update(
         learner.p,
         critic,
@@ -574,7 +613,10 @@ def configure_reward(cfg, args):
     guided = getattr(args, "stronger_speed_guidance", False)
     step2 = getattr(args, "step2", None)
     wave = getattr(args, "wave1", None)
-    if wave is not None:
+    second = getattr(args, "wave2", None)
+    if wave is not None and second is not None:
+        raise ValueError("mixed waves")
+    if wave is not None or second is not None:
         if (
             args.parent != "VO2"
             or args.seed != 1
@@ -594,6 +636,8 @@ def configure_reward(cfg, args):
             or (args.chemical_factor, args.tau_factor, args.max_delta) != (1, 1, 0.25)
         ):
             raise ValueError("Wave 1 requires a single registered A-3 comparison")
+        if second is not None:
+            return ppo_wave2.configure(cfg, second)
         return ppo_wave.configure(cfg, wave)
     if not args.approach_cost and not applied and not scaled and not guided and step2 is None:
         return cfg
@@ -685,6 +729,7 @@ def run(args):
         or getattr(args, "stronger_speed_guidance", False)
         or getattr(args, "step2", None) is not None
         or getattr(args, "wave1", None) is not None
+        or getattr(args, "wave2", None) is not None
     ):
         raise ValueError("exploration and guidance studies require the original VO2 graph")
     if structural:
@@ -710,6 +755,9 @@ def run(args):
     if not 1 <= budget <= args.updates:
         raise ValueError("invalid stop point")
     cadence = args.every
+    second = cfg.get("wave2", {}).get("arm")
+    if second and ((not args.resume and budget != 20) or (args.resume and budget != 306)):
+        raise ValueError("Wave 2 requires verified u20 then resume to 306")
     if "wave1" in cfg:
         if budget not in (20, 96, 192, 288, 306):
             raise ValueError("unregistered wave checkpoint")
@@ -742,14 +790,19 @@ def run(args):
     speed = args.speed_control is not None
     if speed and (args.parent != "VO2" or args.anchor != "vo2" or args.every != 48):
         raise ValueError("speed comparison requires VO2 and the paired cadence")
+    # The three-vector critic-only u20 is shared in schema. Add bias only for actor steps.
+    bias = second == "bias" and bool(args.resume)
+    extra_group = SPEED_GROUP if speed else ppo_wave2.BIAS if bias else None
     learner = (
-        AdditionalGroup(circuit, config, SPEED_GROUP) if speed else Plasticity(circuit, config)
+        AdditionalGroup(circuit, config, extra_group)
+        if extra_group
+        else Plasticity(circuit, config)
     )
     p = learner.p
-    if speed:
-        factor_origin = values(p, SPEED_GROUP)
+    if extra_group:
+        factor_origin = values(p, extra_group)
     source = restore_vectors(circuit, args.start)
-    if "wave1" in cfg and (
+    if ("wave1" in cfg or second) and (
         source["checkpoint"] != ppo_wave.START
         or source["dynamics"] != ppo_wave.DYNAMICS
         or file_sha256(args.start / "checkpoint.pt") != ppo_wave.START
@@ -802,7 +855,7 @@ def run(args):
     restrict(learner)
     critic = Critic(CRITIC_FEATURES, cfg["critic_hidden"]).to(device)
     critic_optimizer = torch.optim.Adam(critic.parameters(), lr=cfg["critic_lr"])
-    separate(p, teacher, critic, learner.optimizer, speed_study=speed)
+    separate(p, teacher, critic, learner.optimizer, speed_study=speed, bias_study=bias)
     generator = torch.Generator().manual_seed(seed ^ 0x0BB0)
     data, probes = training_set(circuit, args.probes, device)
     if set(m["world"] for m in probes) != {"v1compat", "wind"} or any(
@@ -815,7 +868,11 @@ def run(args):
         world_version=WORLD_VERSION,
         frozen_version=FROZEN_VERSION,
         study="circuit-development",
-        algorithm=ppo_wave.ALGORITHM if "wave1" in cfg else ALGORITHM,
+        algorithm=ppo_wave.ALGORITHM
+        if "wave1" in cfg
+        else ppo_wave2.ALGORITHM
+        if second
+        else ALGORITHM,
         revision=args.revision,
         variant=p.variant,
         seed=args.seed,
@@ -851,6 +908,10 @@ def run(args):
     if args.resume:
         if speed:
             record, _, _ = load_study_from_start(circuit, origin, args.resume)
+        elif bias and read(args.resume / "model_card.json")["step"] > 20:
+            from scripts.v3.wave2_bias import load_bias
+
+            record = load_bias(circuit, args.resume)
         else:
             record = restore_vectors(circuit, args.resume)
         saved = checkpoint(args.resume, record)
@@ -862,7 +923,7 @@ def run(args):
         critic_optimizer.load_state_dict(saved["critic_optimizer"])
         # The fork has no actor moments. Its three parameter groups must not
         # overwrite the new fourth group's rate. The schedule sets all rates.
-        fork = speed and not args.resume
+        fork = (speed and not args.resume) or (bias and saved["step"] == 20)
         if not fork:
             learner.optimizer.load_state_dict(saved["optimizer"])
         learner.step = saved["step"]
@@ -876,7 +937,7 @@ def run(args):
         if learner.step >= budget:
             raise ValueError("no additional PPO updates")
         if fork:
-            weight = learner.params[SPEED_GROUP]
+            weight = learner.params[extra_group]
             weight.requires_grad_(False)
             try:
                 audit = Plasticity.audit(learner)
@@ -928,19 +989,22 @@ def run(args):
             or frozen_fingerprint(teacher) != identity["frozen"]
         ):
             raise ValueError("optimizer or teacher mismatch")
-        separate(p, teacher, critic, learner.optimizer, speed_study=speed)
+        separate(p, teacher, critic, learner.optimizer, speed_study=speed, bias_study=bias)
         summary = learner.audit()
         summary["neutral"] = quiet(circuit)
         if not summary["neutral"]["eligible"]:
             write_new(args.out / f"unstable-{until}.json", dict(identity=identity, audit=summary))
             raise ValueError("signed quiet-state audit failed")
         rest = p.initial_central_state(1, device).cpu()
-        test = rollback(circuit, origin, data, config, labels, weights)
-        within = rollback(circuit, stage1_weights, data, config, labels, weights)
-        if speed:
+        extra_origin = factor_origin[ppo_wave2.BIAS] if bias else None
+        test = rollback(circuit, origin, data, config, labels, weights, bias_origin=extra_origin)
+        within = rollback(
+            circuit, stage1_weights, data, config, labels, weights, bias_origin=extra_origin
+        )
+        if extra_group:
             factor_replay = replay_arms(learner, data, labels, factor_origin)
         p.restore_rest_state(rest)
-        update = values(p, SPEED_GROUP) if speed else changes(p)
+        update = values(p, extra_group) if extra_group else changes(p)
         state = dict(
             identity=identity,
             step=until,
@@ -972,7 +1036,7 @@ def run(args):
             fit_seconds=elapsed,
             peak_allocated_mib=peak,
         )
-        if speed:
+        if extra_group:
             card["factor_replay"] = factor_replay
         verify_checkpoint(state, card, identity)
         vector_sha = save_state(folder / "vectors.pt", update)
@@ -1004,6 +1068,7 @@ def arguments(argv=None):
     parser.add_argument("--collections", type=Path, nargs=8)
     parser.add_argument("--seed", type=int, choices=range(1, 6), default=1)
     parser.add_argument("--resume", type=Path)
+    parser.add_argument("--wave2", choices=ppo_wave2.ARMS, help="Seed 1 only, D3, u20 then resume.")
     parser.add_argument(
         "--wave1",
         choices=ppo_wave.ARMS,

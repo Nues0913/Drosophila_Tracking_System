@@ -7,7 +7,7 @@ import torch.nn.functional as F
 from flytrack_v2.train import ppo
 from flytrack_v2.train.config import WORLD_NAMES
 
-from . import ppo_wave
+from . import ppo_wave, ppo_wave2
 
 ARMS = ("turn", "center", "gap")
 WIND = WORLD_NAMES.index("wind")
@@ -158,7 +158,7 @@ def guided_update(
     n = rollout.code.shape[1]
     k = settings.minibatches
     if (
-        objective not in (*ARMS, "advisor")
+        objective not in (*ARMS, "advisor", "conflict", "speed_contrast")
         or not actor_on
         or speed_trains_readout
         or k < 1
@@ -190,6 +190,16 @@ def guided_update(
     adaptive = objective == "advisor"
     if adaptive:
         (speed_weights, turn_weights, policy_weights), diagnostics = ppo_wave.advisor(rollout)
+    second = objective in ("conflict", "speed_contrast")
+    if second:
+        selection, diagnostics = ppo_wave2.masks(
+            objective,
+            rollout.code,
+            rollout.speed_group,
+            rollout.terminated | rollout.truncated,
+            tags,
+        )
+        matched = rollout.code.new_zeros(2)
     aggregate = rollout.code.new_zeros(4, dtype=torch.long)
     extra_sum = rollout.code.new_zeros(())
     for _epoch in range(settings.epochs):
@@ -258,14 +268,36 @@ def guided_update(
                 speed = ppo.occlusion_speed_term(
                     mode[..., 0], sl, speed_table[group.long()], counts, speed_scale_m_s
                 )
-                turn = ppo.occlusion_speed_term(
-                    mode[..., 1], tl, turn_table[group.long()], turn_counts, turn_scale_rad_s
-                )
-                bonus, coverage = auxiliary(
-                    objective, mode, sl, tl, group, world[rows], wind_valid[:, rows], turn_counts
-                )
-                aggregate += coverage
-                extra_sum += bonus.detach()
+                if objective == "conflict":
+                    turn = ppo_wave.weighted_term(
+                        mode[..., 1],
+                        tl,
+                        turn_table[group.long()],
+                        turn_counts,
+                        turn_scale_rad_s,
+                        selection[:, rows],
+                    )
+                    bonus = loss.new_zeros(())
+                else:
+                    turn = ppo.occlusion_speed_term(
+                        mode[..., 1], tl, turn_table[group.long()], turn_counts, turn_scale_rad_s
+                    )
+                    if objective == "speed_contrast":
+                        bonus, support = ppo_wave2.contrast_loss(mode[..., 0], selection, rows)
+                        matched += support
+                    else:
+                        bonus, coverage = auxiliary(
+                            objective,
+                            mode,
+                            sl,
+                            tl,
+                            group,
+                            world[rows],
+                            wind_valid[:, rows],
+                            turn_counts,
+                        )
+                        aggregate += coverage
+                    extra_sum += bonus.detach()
             terms.update(speed_loss=speed.detach(), turn_loss=turn.detach())
             exact = speed_coef * speed + turn_coef * turn
             (loss + exact + bonus).backward()
@@ -281,7 +313,11 @@ def guided_update(
     metrics["value_mean"] = values.mean()
     metrics["return_mean"] = returns.mean()
     metrics["epochs_run"] = rollout.code.new_tensor(float(_epoch + 1))
-    if adaptive:
+    if objective == "speed_contrast":
+        diagnostics.update(
+            w2_pairs=matched[0], w2_delta_sum=matched[1], w2_loss=extra_sum / ((_epoch + 1) * k)
+        )
+    if adaptive or second:
         metrics.update(diagnostics)
         return metrics
     metrics.update(zip(BATCH_FIELDS, aggregate, strict=True))

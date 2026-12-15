@@ -115,6 +115,11 @@ def evaluation_identity(circuit, speed_study=None, *, record=None):
     dynamics = fingerprint(core)
     frozen = frozen_fingerprint(p)
     if speed_study is None:
+        if record is not None and "wave2" in record["identity"].get("config", {}):
+            from scripts.v3.wave2_bias import active, evaluation_key
+
+            if active(record):
+                return evaluation_key(circuit, record)
         if frozen != circuit.initial_frozen:
             raise ValueError("non-core change in ordinary circuit evaluation")
         variant = p.variant
@@ -248,7 +253,9 @@ def evaluate(
         world_version=WORLD_VERSION,
         frozen_version=FROZEN_VERSION,
         backend=backend,
-        frozen=frozen_fingerprint(p),
+        # For the registered cell-type study this is the verified common hash with
+        # original bias restored. bias_audit separately binds the actual hash.
+        frozen=key["bias_audit"]["restored"] if "bias_audit" in key else frozen_fingerprint(p),
         vectors=record["vectors"] if record is not None else None,
         split=split,
         world=world,

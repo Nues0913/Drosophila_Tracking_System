@@ -23,10 +23,9 @@ from flytrack_v2.train.ppo import (
     PPOSettings,
     _actor_replay,
     ppo_update,
-    schedule,
     steps_teacher,
 )
-from flytrack_v3 import ppo_guidance
+from flytrack_v3 import ppo_guidance, ppo_wave
 from flytrack_v3.circuit import (
     FROZEN_VERSION,
     PLASTIC,
@@ -214,6 +213,9 @@ def step_count(optimizer):
 def check_history(history, cfg, step):
     if len(history) != step or not 1 <= step <= cfg["updates"]:
         raise ValueError("inconsistent PPO history length")
+    wave = cfg.get("wave1", {}).get("arm")
+    if "wave1" in cfg and cfg != ppo_wave.configure(parameters(256, 306), wave):
+        raise ValueError("noncanonical wave PPO settings")
     treatment = ppo_guidance.check_guidance(cfg, parameters(256, 306)) if "step2" in cfg else None
     shaped = "approach_cost" in cfg
     if shaped and cfg["approach_cost"] != approach_spec():
@@ -232,12 +234,13 @@ def check_history(history, cfg, step):
     }
     actor = critic = 0
     for u, row in enumerate(history):
+        local = ppo_wave.update_config(cfg, u)
         check_shares(row, applied or scaled)
         # A prior --until may have produced an extra checkpoint at any update.
         if "checkpoint_approx_kl" in row or "checkpoint_kl_samples" in row:
             if (
                 row.get("checkpoint_approx_kl", -1) < 0
-                or row.get("checkpoint_kl_samples") != cfg["rows"] * cfg["rollout_steps"]
+                or row.get("checkpoint_kl_samples") != cfg["rows"] * local["rollout_steps"]
             ):
                 raise ValueError("inconsistent PPO checkpoint KL")
         if cost_fields.intersection(row) != (cost_fields if shaped else set()):
@@ -252,12 +255,14 @@ def check_history(history, cfg, step):
             )
         ):
             raise ValueError("inconsistent training reward accounting")
-        plan = schedule(u, cfg)
+        plan = ppo_wave.plan(cfg, u)
+        ppo_wave.validate_metrics(row, wave, plan.actor_on)
+        elapsed_steps = ppo_wave.units(cfg, u + 1) * 32 if wave else (u + 1) * cfg["rollout_steps"]
         ppo_guidance.check_metrics(row, treatment, plan, cfg)
         epochs = int(row["epochs_run"])
         if (
             row["update"] != u + 1
-            or row["env_steps"] != (u + 1) * cfg["rows"] * cfg["rollout_steps"]
+            or row["env_steps"] != cfg["rows"] * elapsed_steps
             or row["actor_lr"] != plan.actor_lr
             or row["critic_lr"] != plan.critic_lr
             or row["kick_lambda"] != plan.kick_lambda
@@ -266,8 +271,8 @@ def check_history(history, cfg, step):
             or not all(math.isfinite(x) for x in row.values())
         ):
             raise ValueError("inconsistent PPO update")
-        critic += epochs * cfg["minibatches"]
-        actor += epochs * cfg["minibatches"] * int(plan.actor_on)
+        critic += epochs * local["minibatches"]
+        actor += epochs * local["minibatches"] * int(plan.actor_on)
     return actor, critic
 
 
@@ -280,7 +285,7 @@ def verify_checkpoint(saved, record, identity):
         or identity.get("frozen_version") != FROZEN_VERSION
         or saved["identity"] != identity
         or record["identity"] != identity
-        or identity["algorithm"] not in (ALGORITHM, SPEED_STUDY)
+        or identity["algorithm"] not in (ALGORITHM, SPEED_STUDY, ppo_wave.ALGORITHM)
         or identity["study"] != (STUDY if speed else "circuit-development")
         or set(saved["weights"]) != names
         or record["step"] != step
@@ -289,14 +294,28 @@ def verify_checkpoint(saved, record, identity):
     ):
         raise ValueError("mismatched PPO provenance")
     cfg = identity["config"]
+    wave = "wave1" in cfg
+    if wave != (identity["algorithm"] == ppo_wave.ALGORITHM) or (
+        wave
+        and (
+            identity["original"] != ppo_wave.DYNAMICS
+            or identity["kl_reference"]
+            != dict(
+                mode="vo2",
+                dynamics=identity["retention"]["training"]["students"][0]["identity"]["original"],
+            )
+        )
+    ):
+        raise ValueError("unregistered Wave 1 provenance")
     if identity["variant"] in ("VO2", *STRUCTURAL):
         verify_qualification(identity)
     if (
         "checkpoint_approx_kl" not in record["last_update"]
-        or record["last_update"].get("checkpoint_kl_samples") != cfg["rows"] * cfg["rollout_steps"]
+        or record["last_update"].get("checkpoint_kl_samples")
+        != cfg["rows"] * ppo_wave.update_config(cfg, step - 1)["rollout_steps"]
     ):
         raise ValueError("missing final-policy KL")
-    if "step2" in cfg and (
+    if ("step2" in cfg or wave) and (
         speed
         or identity["variant"] != "VO2"
         or identity["seed"] != 1
@@ -354,7 +373,8 @@ def verify_checkpoint(saved, record, identity):
         len(collection["worlds"]) != 4
         or collection["central"].shape[0] != cfg["rows"]
         or collection["teacher_central"].shape != collection["central"].shape
-        or collection["first_episode_resets"]["ticks"] != step * cfg["rollout_steps"]
+        or collection["first_episode_resets"]["ticks"]
+        != (ppo_wave.units(cfg, step) * 32 if wave else step * cfg["rollout_steps"])
         or collection["seen_occlusion"].shape != (cfg["rows"],)
         or record["actor_steps"] != actor
         or record["critic_steps"] != critic
@@ -457,7 +477,10 @@ def _learn(
     checkpoint_diagnostics,
     diagnostic_log_std,
 ):
-    plan = schedule(u, cfg)
+    plan = ppo_wave.plan(cfg, u)
+    arm = cfg.get("wave1", {}).get("arm")
+    elapsed_steps = ppo_wave.units(cfg, u + 1) * 32 if arm else (u + 1) * cfg["rollout_steps"]
+    cfg = ppo_wave.update_config(cfg, u)
     for group in learner.optimizer.param_groups:
         group["lr"] = plan.actor_lr * group["relative_rate"]
     for group in critic_optimizer.param_groups:
@@ -476,6 +499,10 @@ def _learn(
         rollout, collected, ratio = collect_applied(
             collector, cfg["rollout_steps"], kickstart=steps_teacher(plan)
         )
+    elif arm == "heading":
+        rollout, collected = ppo_wave.collect_heading(
+            collector, cfg["rollout_steps"], kickstart=steps_teacher(plan)
+        )
     elif "approach_cost" in cfg:
         rollout, collected = collect_with_cost(
             collector, cfg["rollout_steps"], kickstart=steps_teacher(plan)
@@ -489,9 +516,9 @@ def _learn(
     applied = ratio is not None and plan.actor_on
     update = update_applied if applied else ppo_update
     extra = {"action_log_ratio": ratio} if applied else {}
-    if "step2" in cfg and plan.actor_on:
+    if ("step2" in cfg or arm == "advisor") and plan.actor_on:
         update = ppo_guidance.guided_update
-        extra = dict(objective=cfg["step2"]["arm"], tags=collector.tags)
+        extra = dict(objective=arm or cfg["step2"]["arm"], tags=collector.tags)
     metrics = update(
         learner.p,
         critic,
@@ -514,7 +541,7 @@ def _learn(
     )
     row = dict(
         update=u + 1,
-        env_steps=(u + 1) * cfg["rows"] * cfg["rollout_steps"],
+        env_steps=elapsed_steps * cfg["rows"],
         actor_lr=plan.actor_lr,
         kick_lambda=plan.kick_lambda,
         critic_lr=plan.critic_lr,
@@ -546,6 +573,28 @@ def configure_reward(cfg, args):
     scaled = getattr(args, "small_exploration", False)
     guided = getattr(args, "stronger_speed_guidance", False)
     step2 = getattr(args, "step2", None)
+    wave = getattr(args, "wave1", None)
+    if wave is not None:
+        if (
+            args.parent != "VO2"
+            or args.seed != 1
+            or args.anchor != "vo2"
+            or any(
+                (
+                    args.approach_cost,
+                    applied,
+                    scaled,
+                    guided,
+                    step2 is not None,
+                    args.speed_control is not None,
+                )
+            )
+            or cfg != parameters(256, 306)
+            or (args.offset, args.every) != (0, 96)
+            or (args.chemical_factor, args.tau_factor, args.max_delta) != (1, 1, 0.25)
+        ):
+            raise ValueError("Wave 1 requires a single registered A-3 comparison")
+        return ppo_wave.configure(cfg, wave)
     if not args.approach_cost and not applied and not scaled and not guided and step2 is None:
         return cfg
     if (
@@ -635,6 +684,7 @@ def run(args):
         getattr(args, "small_exploration", False)
         or getattr(args, "stronger_speed_guidance", False)
         or getattr(args, "step2", None) is not None
+        or getattr(args, "wave1", None) is not None
     ):
         raise ValueError("exploration and guidance studies require the original VO2 graph")
     if structural:
@@ -659,6 +709,12 @@ def run(args):
     budget = args.until if args.until is not None else args.updates
     if not 1 <= budget <= args.updates:
         raise ValueError("invalid stop point")
+    cadence = args.every
+    if "wave1" in cfg:
+        if budget not in (20, 96, 192, 288, 306):
+            raise ValueError("unregistered wave checkpoint")
+        budget = ppo_wave.count(cfg, budget)
+        cadence = ppo_wave.count(cfg, args.every)
     device = torch.device(args.device)
     seed = 1_240_000_000 + args.seed * 100_000 + args.offset
     torch.manual_seed(seed)
@@ -693,6 +749,12 @@ def run(args):
     if speed:
         factor_origin = values(p, SPEED_GROUP)
     source = restore_vectors(circuit, args.start)
+    if "wave1" in cfg and (
+        source["checkpoint"] != ppo_wave.START
+        or source["dynamics"] != ppo_wave.DYNAMICS
+        or file_sha256(args.start / "checkpoint.pt") != ppo_wave.START
+    ):
+        raise ValueError("wrong clean D3 start")
     stage1 = source["identity"]
     if (
         not source["audit"].get("neutral", {}).get("eligible")
@@ -753,7 +815,7 @@ def run(args):
         world_version=WORLD_VERSION,
         frozen_version=FROZEN_VERSION,
         study="circuit-development",
-        algorithm=ALGORITHM,
+        algorithm=ppo_wave.ALGORITHM if "wave1" in cfg else ALGORITHM,
         revision=args.revision,
         variant=p.variant,
         seed=args.seed,
@@ -829,7 +891,7 @@ def run(args):
         torch.cuda.reset_peak_memory_stats()
     while learner.step < budget:
         start = time.monotonic()
-        until = min(budget, (learner.step // args.every + 1) * args.every)
+        until = min(budget, (learner.step // cadence + 1) * cadence)
         for u in range(learner.step, until):
             row, rollout = learn(
                 learner,
@@ -942,6 +1004,11 @@ def arguments(argv=None):
     parser.add_argument("--collections", type=Path, nargs=8)
     parser.add_argument("--seed", type=int, choices=range(1, 6), default=1)
     parser.add_argument("--resume", type=Path)
+    parser.add_argument(
+        "--wave1",
+        choices=ppo_wave.ARMS,
+        help="Seed 1 only. --updates, --every and --until use 32-step equivalent units.",
+    )
     parser.add_argument(
         "--match-main",
         type=Path,

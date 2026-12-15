@@ -7,6 +7,8 @@ import torch.nn.functional as F
 from flytrack_v2.train import ppo
 from flytrack_v2.train.config import WORLD_NAMES
 
+from . import ppo_wave
+
 ARMS = ("turn", "center", "gap")
 WIND = WORLD_NAMES.index("wind")
 PUFF = WORLD_NAMES.index("v1compat")
@@ -156,7 +158,7 @@ def guided_update(
     n = rollout.code.shape[1]
     k = settings.minibatches
     if (
-        objective not in ARMS
+        objective not in (*ARMS, "advisor")
         or not actor_on
         or speed_trains_readout
         or k < 1
@@ -185,6 +187,9 @@ def guided_update(
     normalized = (advantages - advantages.mean()) / (advantages.std() + 1e-8)
     speed_table = ppo.group_table(speed_groups, device)
     turn_table = ppo.group_table(turn_groups, device)
+    adaptive = objective == "advisor"
+    if adaptive:
+        (speed_weights, turn_weights, policy_weights), diagnostics = ppo_wave.advisor(rollout)
     aggregate = rollout.code.new_zeros(4, dtype=torch.long)
     extra_sum = rollout.code.new_zeros(())
     for _epoch in range(settings.epochs):
@@ -206,7 +211,10 @@ def guided_update(
             ratio = log_ratio.exp()
             adv = normalized[:, rows]
             clipped = ratio.clamp(1 - settings.clip, 1 + settings.clip)
-            policy_loss = -torch.minimum(ratio * adv, clipped * adv).mean()
+            surrogate = torch.minimum(ratio * adv, clipped * adv)
+            if adaptive:
+                surrogate = surrogate * policy_weights[:, rows]
+            policy_loss = -surrogate.mean()
             loss = (
                 settings.value_coef * value
                 + policy_loss
@@ -228,17 +236,36 @@ def guided_update(
                 terms["kl_teacher"] = kl.detach()
             sl = rollout.speed_label[:, rows]
             tl = rollout.turn_label[:, rows]
-            speed = ppo.occlusion_speed_term(
-                mode[..., 0], sl, speed_table[group.long()], counts, speed_scale_m_s
-            )
-            turn = ppo.occlusion_speed_term(
-                mode[..., 1], tl, turn_table[group.long()], turn_counts, turn_scale_rad_s
-            )
-            bonus, coverage = auxiliary(
-                objective, mode, sl, tl, group, world[rows], wind_valid[:, rows], turn_counts
-            )
-            aggregate += coverage
-            extra_sum += bonus.detach()
+            if adaptive:
+                speed = ppo_wave.weighted_term(
+                    mode[..., 0],
+                    sl,
+                    speed_table[group.long()],
+                    counts,
+                    speed_scale_m_s,
+                    speed_weights[:, rows],
+                )
+                turn = ppo_wave.weighted_term(
+                    mode[..., 1],
+                    tl,
+                    turn_table[group.long()],
+                    turn_counts,
+                    turn_scale_rad_s,
+                    turn_weights[:, rows],
+                )
+                bonus = loss.new_zeros(())
+            else:
+                speed = ppo.occlusion_speed_term(
+                    mode[..., 0], sl, speed_table[group.long()], counts, speed_scale_m_s
+                )
+                turn = ppo.occlusion_speed_term(
+                    mode[..., 1], tl, turn_table[group.long()], turn_counts, turn_scale_rad_s
+                )
+                bonus, coverage = auxiliary(
+                    objective, mode, sl, tl, group, world[rows], wind_valid[:, rows], turn_counts
+                )
+                aggregate += coverage
+                extra_sum += bonus.detach()
             terms.update(speed_loss=speed.detach(), turn_loss=turn.detach())
             exact = speed_coef * speed + turn_coef * turn
             (loss + exact + bonus).backward()
@@ -254,6 +281,9 @@ def guided_update(
     metrics["value_mean"] = values.mean()
     metrics["return_mean"] = returns.mean()
     metrics["epochs_run"] = rollout.code.new_tensor(float(_epoch + 1))
+    if adaptive:
+        metrics.update(diagnostics)
+        return metrics
     metrics.update(zip(BATCH_FIELDS, aggregate, strict=True))
     metrics["step2_loss"] = extra_sum / ((_epoch + 1) * k)
     return metrics

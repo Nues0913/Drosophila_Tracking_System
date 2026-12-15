@@ -118,13 +118,20 @@ def perform(models, arm, weights, out, revision):
     c = load_circuit(models, REGISTRY, "VO2", 1, "cuda")
     record = restore_vectors(c, weights) if weights is not None else None
     check_arm(record, arm, revision)
+    return measure(c, record, arm, weights, out, revision, PANELS)
+
+
+@torch.no_grad()
+def measure(c, record, arm, weights, out, revision, panels):
+    """Shared post-training measurements on the caller's registered development offsets."""
+    cfg, _ = settings()
     p = c.policy.eval().requires_grad_(False)
     initial = identity(p)
     if initial["frozen"] != c.initial_frozen:
         raise ValueError("altered readout")
     counts = {}
     stimuli = {}
-    for offset, cells in PANELS.items():
+    for offset, cells in panels.items():
         for world, motion in cells:
             key = f"{offset}-{world}-{motion}"
             folder = out / key
@@ -162,7 +169,10 @@ def perform(models, arm, weights, out, revision):
             probe(c, i, folder)
             stimuli[str(i)] = file_sha256(folder / "result.json")
             check_frozen(p, initial)
-    if not mode.calls or sum(x["rows"] for x in counts.values()) != 2560:
+    if (
+        not mode.calls
+        or sum(x["rows"] for x in counts.values()) != sum(map(len, panels.values())) * 4 * N
+    ):
         raise ValueError("incomplete evaluation")
     return write_new(
         out / "summary.json",

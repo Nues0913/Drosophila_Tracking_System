@@ -1,14 +1,19 @@
 """Run the preregistered Wave 1 trace audit and paired development comparisons."""
 
 import argparse
+import io
 import json
 import zipfile
+from contextlib import ExitStack
 from pathlib import Path
 
+import numpy as np
 import torch
 from flytrack_core.contracts import file_sha256
 
 from scripts.v3.circuit_io import read, write_new
+from scripts.v3.odor_timing import START, STOP
+from scripts.v3.phase_pairs import radial_parts
 from scripts.v3.step2_eval import PANELS as OLD
 from scripts.v3.step2_report import (
     compare_models,
@@ -127,6 +132,97 @@ def drift(root, previous, arm):
     return dict(archived=old["sha256"], rerun=new["sha256"], cells=rows)
 
 
+def common_deltas(a, b):
+    """Step-weighted descriptive contrasts, limited to the shared live decision window."""
+    require(
+        a["live"].shape == b["live"].shape and a["live"].dtype == b["live"].dtype == np.bool_,
+        "misaligned window",
+    )
+    joint = a["live"] & b["live"]
+    require(joint.ndim == 2 and joint.dtype == np.bool_ and joint.any(), "no common window")
+    # No post-contact zero padding. The next decision's angle is not available
+    # at every termination, so compare the recorded pre-action bearings only.
+    x, y = [{k: v[joint] for k, v in r.items()} for r in (a, b)]
+    parts = radial_parts(x, y)
+
+    def quantities(r):
+        angle = np.abs(r["bearing"].astype(float))
+        return dict(
+            abs_deg=np.rad2deg(angle),
+            outside15=(angle > np.pi / 12).astype(float),
+            outside45=(angle > np.pi / 4).astype(float),
+            command=r["command"][:, 0].astype(float),
+            applied=r["applied"][:, 0].astype(float),
+        )
+
+    base, after = quantities(x), quantities(y)
+    delta = {k: float(np.mean(after[k] - v)) for k, v in base.items()}
+    radial = {k: float(v.mean()) for k, v in parts.items()}
+    return dict(
+        steps=int(joint.sum()),
+        episodes=int(joint.any(1).sum()),
+        reference_steps=int(a["live"].sum()),
+        candidate_steps=int(b["live"].sum()),
+        delta=delta,
+        closing=radial,
+    )
+
+
+def _window(z, receipt, key):
+    def payload(name):
+        return sealed_read(z, receipt, key + "/" + name)
+
+    rows = list(map(json.loads, payload("episodes.jsonl").splitlines()))
+    t = torch.load(io.BytesIO(payload("trace.pt")), map_location="cpu", weights_only=True)
+    ids = [i for i, r in enumerate(rows) if r["scenario"] == "occlusion"]
+    keys = [(rows[i]["world"], rows[i]["motion"], rows[i]["episode_seed"]) for i in ids]
+    require(len(keys) == len(set(keys)) == 64 and len(rows) == 256, "unpaired occlusions")
+    fields = ("live", "applied", "command", "bearing", "outward")
+    trace = {k: t[k].numpy()[ids, START:STOP] for k in fields}
+    expected = np.arange(START, STOP)[None, :] < np.array([rows[i]["steps"] for i in ids])[:, None]
+    require(
+        np.array_equal(trace["live"], expected)
+        and all(np.isfinite(v).all() for v in trace.values()),
+        "invalid live prefix",
+    )
+    return keys, trace
+
+
+def _motions(source, off, world, panel):
+    data = [_window(*source, f"{off}-{world}-{m}") for w, m in panel if w == world]
+    keys = [k for ids, _ in data for k in ids]
+    require(len(set(keys)) == len(keys) == 128, "motion grid changed")
+    return keys, {k: np.concatenate([trace[k] for _, trace in data]) for k in data[0][1]}
+
+
+def common_support(root, out):
+    """Use only completed, already checked trajectories. No effect on qualification."""
+    torch.set_num_threads(1)
+    evidence = read(out / "comparisons.json")
+    pairs = {}
+    with ExitStack() as stack:
+        sources = {}
+        for arm in MODELS[1:]:
+            path, receipt = verify_receipt(root, arm + "-eval")
+            model = out / arm / "model.json"
+            require(
+                evidence["models"][arm] == file_sha256(model)
+                and read(model)["archive"] == receipt["sha256"],
+                "wrong trace source",
+            )
+            sources[arm] = (stack.enter_context(zipfile.ZipFile(path)), receipt)
+        for off, panel in PANELS.items():
+            for world in sorted({w for w, _ in panel}):
+                order, base = _motions(sources["a3"], off, world, panel)
+                for arm in MODELS[2:]:
+                    keys, trace = _motions(sources[arm], off, world, panel)
+                    require(keys == order, "paired order changed")
+                    pairs.setdefault(arm, {}).setdefault(str(off), {})[world] = common_deltas(
+                        base, trace
+                    )
+    return write_new(out / "common.json", dict(before="a3", after=pairs))
+
+
 def compare_all(root, out):
     return compare_models(root, out, MODELS, PANELS, (("vo2", MODELS[1:]), ("a3", MODELS[2:])))
 
@@ -134,12 +230,14 @@ def compare_all(root, out):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--root", required=True, type=Path)
-    ap.add_argument("--arm", required=True, choices=(*MODELS, "compare", "drift"))
+    ap.add_argument("--arm", required=True, choices=(*MODELS, "compare", "drift", "common"))
     ap.add_argument("--out", required=True, type=Path)
     ap.add_argument("--previous", type=Path)
     args = ap.parse_args()
     if args.arm == "compare":
         result = compare_all(args.root, args.out)
+    elif args.arm == "common":
+        result = common_support(args.root, args.out)
     elif args.arm == "drift":
         if args.previous is None:
             ap.error("provide --previous with the archived Step 2 root")

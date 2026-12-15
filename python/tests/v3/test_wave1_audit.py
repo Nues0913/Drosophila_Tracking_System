@@ -50,3 +50,33 @@ def test_advisor_means_are_weighted_over_supported_steps():
     assert m["aligned"] == dict(n=10, mean_weight=1.1)
     assert m["conflict"] == dict(n=0, mean_weight=None)
     assert m["support"] == dict(speed=10, turn=10)
+
+
+def test_common_support_ignores_post_contact_padding_and_preserves_projection():
+    import numpy as np
+
+    from scripts.v3.wave1_report import common_deltas
+
+    def trace(live, angle, v):
+        action = np.array([[[v, 0.0], [0.4, 1.0], [0.5, 0.0]]])
+        return dict(
+            live=np.array([live], bool),
+            bearing=np.array([[angle, 0.0, 1.5]]),
+            applied=action,
+            command=action,
+            outward=np.zeros((1, 3)),
+        )
+
+    base = trace([1, 1, 1], np.pi / 3, 0.2)
+    changed = trace([1, 0, 0], 0.0, 0.25)
+    d = common_deltas(base, changed)
+    assert d["steps"] == d["candidate_steps"] == 1 and d["reference_steps"] == 3
+    assert d["delta"]["abs_deg"] == pytest.approx(-60)
+    assert d["delta"]["outside45"] == -1
+    assert d["closing"]["speed"] == pytest.approx(0.0375)
+    assert d["closing"]["heading"] == pytest.approx(0.1125)
+    assert d["closing"]["net"] == pytest.approx(0.15)
+    with pytest.raises(ValueError, match="no common window"):
+        common_deltas(base, trace([0, 0, 0], 0.0, 0.0))
+    with pytest.raises(ValueError, match="misaligned window"):
+        common_deltas(base, trace([1], 0.0, 0.0))

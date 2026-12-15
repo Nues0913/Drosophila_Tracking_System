@@ -237,3 +237,39 @@ def test_bad_packet_is_rejected_before_deserialization(tmp_path):
     (tmp_path / "raw" / "vo2-eval.zip").write_bytes(b"fake")
     with pytest.raises(ValueError, match="unverified Step 2"):
         archive.Study.archive(sample, "vo2")
+
+
+def test_exhaustive_support_bounds_and_excludes_reused_episodes():
+    from scripts.v3.motion_support import support
+
+    x = pool()
+    keep = np.ones(4, bool)
+    x["block"] = np.arange(4)
+    assert not len(probe.match(x, keep, "outward"))
+    for sign in [1, -1]:
+        data = {**x, "outward": sign * x["outward"]}
+        u = support(data, keep, "outward")
+        assert (u["edges"], u["upper"], u["same_episodes"]) == (1, 1, 0)
+        assert support(data, keep, "separation")["upper"] == 0
+    x["tick"][1] = 290
+    u = support(x, keep, "outward")
+    assert (u["edges"], u["upper"], u["same_episodes"]) == (2, 1, 1)
+
+
+def test_within_centers_each_episode_after_prediction():
+    from scripts.v3.motion_support import centered
+
+    x = dict(
+        seed=np.array([4, 4, 4, 5, 5, 5]),
+        motion=np.array([0, 0, 1, 0, 0, 0]),
+        outward=np.array([2.0, 4.0, 8.0, 3.0, 3.0, 6.0]),
+    )
+    q = np.column_stack([x["outward"] + 1, x["outward"] - 1])
+    p = {"dn10": q.copy()}
+    mask = np.ones(6, bool)
+    d, y, k = centered(x, p, mask, "outward")
+    np.testing.assert_array_equal(k, [True, True, False, True, True, True])
+    np.testing.assert_allclose(d["outward"][k], [-1.0, 1.0, -1.0, -1.0, 2.0])
+    np.testing.assert_allclose(y["dn10"][k, 0], d["outward"][k])
+    np.testing.assert_array_equal(q, p["dn10"])
+    assert mask.all() and x["outward"][0] == 2

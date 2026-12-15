@@ -75,6 +75,12 @@ def test_five_step_recovery_and_censoring_remain_distinct():
     out = report.angle_summary(events)
     assert out["returned"] == 1 and out["observed"] == 2 and out["censored"] == 1
     assert out["deviated"] == 3 and out["recovery_mean_s"] == 4
+    assert out["order"] == {"turn_only": 3, "neither": 1}
+    assert out["both_observed"] == 0 and out["median_heading_lead_s"] is None
+    one = event(12)
+    both = report.angle_summary([one, dict(one, range_bin=5)])
+    assert both["order"] == dict(turn_only=1, turn_first=1)
+    assert both["both_observed"] == 1 and both["median_heading_lead_s"] == 0.25
     observed = dict(reached_visible=True, regained_s=4.0, reacquisition_censored=False)
     short = dict(reached_visible=False, regained_s=None, reacquisition_censored=None)
     right = dict(reached_visible=True, regained_s=None, reacquisition_censored=True)

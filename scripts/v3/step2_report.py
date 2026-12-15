@@ -96,7 +96,20 @@ def episode_summary(records):
 
 def angle_summary(events):
     statuses = Counter(x["status"] for x in events)
-    order = Counter(x["order"] for x in events)
+    # A heading excursion with no range exit does not establish temporal order.
+    order = Counter()
+    delays = []
+    for x in events:
+        start, end = x["exit_bin"], x["range_bin"]
+        if start is not None and end is not None:
+            order["turn_first" if start < end else "range_first" if start > end else "same"] += 1
+            delays.append((end - start) * 0.05)
+        elif start is not None:
+            order["turn_only"] += 1
+        elif end is not None:
+            order["range_only"] += 1
+        else:
+            order["neither"] += 1
     return dict(
         n=len(events),
         deviated=len(events) - statuses["no_exit"],
@@ -104,6 +117,8 @@ def angle_summary(events):
         observed=statuses["recovered"] + statuses["unrecovered"],
         censored=statuses["censored"],
         order=dict(order),
+        both_observed=len(delays),
+        median_heading_lead_s=float(np.median(delays)) if delays else None,
         recovery_mean_s=rate([x["recovery_s"] for x in events if x["recovery_s"] is not None]),
     )
 

@@ -73,9 +73,9 @@ def measurements(arm, history):
     counts = {k: sum(row[k] for row in rows) for k in wave.FIELDS.get(arm, ())}
     if arm == "conflict":
         require(counts["w2_conflict"] > 0 and counts["w2_regained"] > 0, "empty treatment")
-    if arm == "speed_contrast":
-        require(counts["w2_pairs"] > 0, "no matched contrasts")
-        counts["mean_weak_minus_strong"] = counts["w2_delta_sum"] / counts["w2_pairs"]
+    if arm == "brake":
+        require(counts["w2_mass"] > 0 and counts["w2_loss"] > 0, "no brake support")
+        counts["mean_weighted_excess"] = counts["w2_excess"] / counts["w2_mass"]
         counts["mean_loss"] = counts["w2_loss"] / len(rows)
     return dict(
         updates=len(rows),

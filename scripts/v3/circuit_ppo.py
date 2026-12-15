@@ -308,6 +308,8 @@ def verify_checkpoint(saved, record, identity):
         raise ValueError("mismatched PPO provenance")
     cfg = identity["config"]
     wave = "wave1" in cfg
+    if second:
+        ppo_wave2.verify_tail(saved["collector"], cfg["rows"], cfg["wave2"]["arm"] == "brake")
     if second != (identity["algorithm"] == ppo_wave2.ALGORITHM):
         raise ValueError("Wave 2 identity mismatch")
     if second:
@@ -553,11 +555,20 @@ def _learn(
     update = update_applied if applied else ppo_update
     extra = {"action_log_ratio": ratio} if applied else {}
     second = cfg.get("wave2", {}).get("arm")
-    if (
-        "step2" in cfg or arm == "advisor" or second in ("speed_contrast", "conflict")
-    ) and plan.actor_on:
+    if second == "brake":
+        # This auxiliary history is independent of critic warmup and actor state.
+        weights, collector.brake_tail, _, valid = ppo_wave2.braking(
+            rollout.code,
+            rollout.speed_group,
+            rollout.terminated | rollout.truncated,
+            collector.tags,
+            collector.brake_tail,
+        )
+    if ("step2" in cfg or arm == "advisor" or second in ("brake", "conflict")) and plan.actor_on:
         update = ppo_guidance.guided_update
         extra = dict(objective=arm or second or cfg["step2"]["arm"], tags=collector.tags)
+        if second == "brake":
+            extra["brake"] = (weights, valid)
     metrics = update(
         learner.p,
         critic,

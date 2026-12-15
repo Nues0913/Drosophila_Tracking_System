@@ -12,7 +12,7 @@ from scripts.v3 import circuit_ppo as runner
 from scripts.v3 import wave2_eval
 from scripts.v3.circuit_export import completed
 from scripts.v3.circuit_factor import EXTRAS
-from scripts.v3.wave2_precheck import auc, geometry
+from scripts.v3.wave2_precheck import calibrate, next_second
 
 
 def args(arm):
@@ -115,81 +115,151 @@ def test_only_selected_turn_gradient_is_increased():
     torch.testing.assert_close(b[:, 2:], 2 * a[:, 2:], atol=0, rtol=0)
 
 
-def test_window_masks_walls_loss_reset_and_invalid():
-    x, g, end = sample(13, 5)
-    g[4, 0] = 0
-    g[4, 1] = 3
-    x[4, 2, 296] = 0
-    end[4, 3] = True
-    x[..., 289] = torch.arange(13).view(-1, 1) / 12
-    score, ok = w.recent_odor(x, g, end)
-    assert not ok[:4].any()
-    assert not ok[4:9, :3].any()
-    assert ok[4, 3] and not ok[5:9, 3].any()
-    assert ok[9:].all() and ok[4:, 4].all()
-    torch.testing.assert_close(score[4:, 4], torch.arange(2, 11).float() / 24)
+def test_brake_strata_interpolation_and_weak_exclusion():
+    x, g, end = sample(22, 4)
+    tags = torch.tensor([[0, 0, 0], [0, 1, 1], [1, 0, 2], [1, 1, 3]], dtype=torch.uint8)
+    levels = torch.tensor(w.LEVELS).mean(-1)
+    x[..., 289] = x[..., 291] = levels
+    g[19, 1] = 2
+    weight, _, score, valid = w.braking(x, g, end, tags, w.empty_tail(4, "cpu"))
+    assert not valid[:19].any() and valid[19:].all()
+    torch.testing.assert_close(score[-1], levels)
+    torch.testing.assert_close(weight[19], torch.tensor([0.5, 0, 0.5, 0.5]))
+    torch.testing.assert_close(weight[-1], torch.full((4,), 0.5))
+    x[:, :, :288] = 1
+    x[:, :, 292:294] = 5
+    tags[:, 2] = 7
+    assert torch.equal(w.braking(x, g, end, tags, w.empty_tail(4, "cpu"))[0], weight)
+
+
+def test_brake_resets_truncations_walls_odor_loss_and_invalid_samples():
+    x, g, end = sample(45, 6)
+    x[..., 289] = x[..., 291] = 0.95
+    tags = torch.zeros(6, 3)
+    end[19, 0] = True
+    g[19, 1:4] = torch.tensor([0, 3, 4])
+    x[19, 4, 296] = 0
+    wgt, _, _, valid = w.braking(x, g, end, tags, w.empty_tail(6, "cpu"))
+    assert valid[19].tolist() == [True, False, False, False, False, True]
+    assert wgt[19, 0] == 1
+    assert not valid[20:39, :5].any() and not wgt[20:39, :5].any()
+    assert wgt[39:].eq(1).all() and wgt[19:, 5].eq(1).all()
     with pytest.raises(ValueError):
-        w.recent_odor(x.requires_grad_(), g, end)
+        w.braking(x.requires_grad_(), g, end, tags, w.empty_tail(6, "cpu"))
 
 
-def test_quartiles_have_support_and_do_not_cross_world_or_motion():
-    score = torch.tensor([[0.1, 0.2, 0.3, 0.4, 0.41, 0.42, 0.42, 0.42, 0.7, 0.73, 0.77, 0.8]])
-    valid = torch.ones_like(score, dtype=torch.bool)
-    weak, strong = w.tails(score, valid, torch.arange(3).repeat_interleave(4))
-    assert weak.nonzero()[:, 1].tolist() == [0, 8]
-    assert strong.nonzero()[:, 1].tolist() == [3, 11]
-    assert not any(v.any() for v in w.tails(score, ~valid, torch.zeros(12)))
-    with pytest.raises(ValueError):
-        w.tails(score.requires_grad_(), valid, torch.zeros(12))
-
-
-def test_contrast_cannot_push_a_uniform_offset_or_use_missing_pairs():
-    weak = torch.tensor([[True, False, True, False, False, False]])
-    strong = torch.tensor([[False, True, False, True, False, True]])
-    mask = w.Contrast(weak, strong, torch.tensor([0, 0, 1, 2, 3, 3]))
-    v = torch.tensor(
-        [[0.23, 0.225, 0.12, 0.3, 0.21, 0.28]], dtype=torch.float64, requires_grad=True
-    )
-    rows = torch.arange(6)
-    loss, s = w.contrast_loss(v, mask, rows)
-    assert float(loss.detach()) == pytest.approx(0.1 * 0.5 * (0.035 / 0.05) ** 2)
-    assert s.tolist() == pytest.approx([1, 0.005])
-    torch.testing.assert_close(w.contrast_loss(v + 0.13, mask, rows)[0], loss)
-    loss.backward()
-    assert v.grad.sum() == 0 and v.grad[0, 0] < 0 and v.grad[0, 1] > 0
-    assert not v.grad[0, 2:].any()
-    assert w.contrast_loss(v[:, 1:], mask, rows[1:])[0] == 0
-    v2 = v.detach().clone()
-    v2[0, 0] = 0.30
-    assert w.contrast_loss(v2, mask, rows)[0] == 0
-
-
-def test_only_observations_determine_regions_even_if_labels_change():
-    x, g, end = sample(9, 8)
-    x[:, :, 289] = torch.arange(8) / 8
+def test_brake_forward_history_and_resume_are_identical(tmp_path):
+    x, g, end = sample(96, 8)
+    seed = torch.Generator().manual_seed(18)
+    x[:, :, 289:292] = torch.rand((96, 8, 3), generator=seed) * 0.4 + 0.5
+    end[31, 0] = True
+    g[47, 1] = 3
     tags = torch.zeros(8, 3, dtype=torch.uint8)
-    groups, counts = w.masks("speed_contrast", x, g, end, tags)
-    assert counts == dict(w2_eligible=40, w2_weak=10, w2_strong=10)
-    assert not groups.weak[:4].any() and not groups.strong[:4].any()
-    x[:, :, :288] = 1000
-    tags[:, 2] = 3
-    alt, _ = w.masks("speed_contrast", x, 3 - g, end, tags)
-    assert torch.equal(groups.weak, alt.weak) and torch.equal(groups.strong, alt.strong)
-    assert not (groups.weak & groups.strong).any()
+    whole = w.braking(x, g, end, tags, w.empty_tail(8, "cpu"))
+    buf = w.empty_tail(8, "cpu")
+    chunks = []
+    for sl in (slice(0, 32), slice(32, 64), slice(64, 96)):
+        weight, buf, score, ok = w.braking(x[sl], g[sl], end[sl], tags, buf)
+        chunks.append((weight, score, ok))
+        file = tmp_path / "checkpoint.pt"
+        torch.save({"brake_tail": buf}, file)
+        saved = torch.load(file, map_location="cpu", weights_only=True)
+        w.verify_tail(saved, 8, True)
+        buf = saved["brake_tail"]
+    assert torch.equal(buf, whole[1])
+    for runs, j in zip(zip(*chunks, strict=True), (0, 2, 3), strict=True):
+        assert torch.equal(torch.cat(runs), whole[j])
+    assert whole[3][32:, 2:].all() and not whole[3][32:51, 0].any()
+    x[60:, :, 289:292] = 0
+    assert torch.equal(whole[0][:60], w.braking(x, g, end, tags, w.empty_tail(8, "cpu"))[0][:60])
+
+
+def test_collector_retains_only_training_tail(monkeypatch):
+    from flytrack_v3 import ppo_world as module
+
+    monkeypatch.setattr(module.ParentCollector, "checkpoint", lambda self: {"worlds": []})
+    monkeypatch.setattr(module.ParentCollector, "restore", lambda self, saved: None)
+    monkeypatch.setattr(module, "verify_worlds", lambda saved: None)
+    src = object.__new__(module.PPOCollector)
+    src.rows, src.device, src.applied = 2, "cpu", False
+    orig = src.checkpoint()
+    assert "brake_tail" not in orig
+    src.brake_tail = w.empty_tail(2, "cpu")
     with pytest.raises(ValueError):
-        w.masks("bias", x, g, end, tags)
+        src.restore(orig)
+    src.brake_tail[0, 1] = 0.6
+    data = src.checkpoint()
+    src.brake_tail.zero_()
+    src.restore(data)
+    assert src.brake_tail[0, 1] == 0.6
+    src.brake_tail.zero_()
+    assert data["brake_tail"][0, 1] == 0.6
+    del src.brake_tail
+    with pytest.raises(ValueError):
+        src.restore(data)
 
 
-def test_precheck_uses_geometry_only_for_measurement():
-    assert auc(torch.tensor([0.3, 0.4]), torch.tensor([0.2, 0.3])) == 0.875
-    assert auc(torch.tensor([]), torch.tensor([0.0])) is None
-    s = torch.tensor([[0.1, 0.9], [0.2, 0.8]])
-    g = torch.ones_like(s, dtype=torch.bool)
-    geo = torch.tensor([[[1.6, 0.0, -0.1, 0.1], [0.5, 0.0, 0.2, 0.1]]] * 2)
-    result = geometry(s, g, s < 0.5, s > 0.5, geo)
-    assert result["near"]["episodes"] == 1 and result["step_auc"] == 1
-    geo[0, 0, 1] = 1.2
-    assert geometry(s, g, s < 0.5, s > 0.5, geo)["far"]["steps"] == 1
+def test_brake_corrupt_or_cross_arm_checkpoint_fails_closed():
+    for item in [
+        None,
+        torch.ones(20, 2),
+        torch.zeros(19, 2, dtype=torch.float64),
+        torch.full((19, 2), -0.3),
+        torch.full((19, 2), float("nan")),
+        torch.full((19, 2), 1.1),
+        torch.ones(19, 2, requires_grad=True),
+    ]:
+        with pytest.raises(ValueError):
+            w.verify_tail({"brake_tail": item}, 2, True)
+    with pytest.raises(ValueError):
+        w.verify_tail({"brake_tail": w.empty_tail(2, "cpu")}, 2, False)
+
+
+def test_brake_gradient_is_one_sided_bounded_and_keeps_denominator():
+    v = torch.tensor([[0.35, 0.2, 0.1, 0.4, 0.5, 0.5, 0.5]], requires_grad=True)
+    label = torch.full_like(v, 0.2)
+    group = torch.tensor([[1, 1, 1, 1, 2, 3, 0]])
+    weight = torch.tensor([[0.5, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0]])
+    loss, excess = w.brake_loss(v, label, weight, group)
+    loss.backward()
+    assert float(loss.detach()) == pytest.approx(0.025 * 0.5 * 2.5 / 4)
+    assert float(excess) == pytest.approx(0.075)
+    torch.testing.assert_close(v.grad, torch.tensor([[0.0625, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]]))
+    assert w.brake_loss(v, label, weight, group * 0)[0] == 0
+    with pytest.raises(ValueError):
+        w.brake_loss(v, label, weight.requires_grad_(), group)
+
+
+def test_calibration_ranks_only_complete_windows_without_outcomes():
+    x, _, _ = sample(20, 4)
+    x[..., 289] = x[..., 291] = torch.tensor([0.25, 0.5, 0.75, 1.0])
+    valid = torch.ones(20, 4, dtype=torch.bool)
+    valid[0, 3] = False
+    assert calibrate(x, valid) == (0.625, 0.725)
+    with pytest.raises(ValueError):
+        calibrate(x, ~torch.ones_like(valid))
+
+
+def test_event_diagnostic_only_counts_next_second():
+    score = torch.zeros(1200, 4)
+    valid = torch.zeros_like(score, dtype=torch.bool)
+    live = torch.ones_like(valid)
+    hit = torch.zeros_like(score)
+    score[179, 1] = 0.99
+    valid[179, :] = True
+    hit[179, 0] = hit[180, 1] = hit[200, 2] = 1
+    assert next_second(score, valid, live, hit) == dict(windows=4, hits=1, top=1, top_hits=1)
+
+
+def test_brake_history_rejects_retired_arm_and_invalid_metrics():
+    base = runner.parameters(256, 306)
+    with pytest.raises(ValueError):
+        w.configure(base, "speed_contrast")
+    row = dict(w2_eligible=10, w2_selected=5, w2_mass=3.0, w2_excess=0.09, w2_loss=0.001)
+    w.validate_metrics(row, "brake", True, base)
+    for key, val in dict(w2_selected=11, w2_mass=5.1, w2_excess=1.6, w2_loss=-0.1).items():
+        with pytest.raises(ValueError):
+            w.validate_metrics(dict(row, **{key: val}), "brake", True, base)
 
 
 def test_unregistered_arms_and_illegal_warm_metrics_rejected():

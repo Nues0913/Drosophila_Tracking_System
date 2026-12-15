@@ -1,54 +1,39 @@
-"""Describe how an observation-only score separates two geometric contexts on D3.
+"""Rebuild the fixed sensory calibration from clean D3, without fitting to evaluation data.
 
-The evaluator reads kinematics only after the observation masks have been made.
-No predictor is fitted or saved. The PPO program does not import this evaluator.
+Contact labels are only examined in the retrospective, non-overlapping diagnostic.
+They are never used to set weights, quantiles, or training targets.
 """
 
 import argparse
 import json
-import math
 from pathlib import Path
 
 import torch
 from flytrack_core.contracts import file_sha256
-from flytrack_v3.ppo_wave2 import recent_odor, tails, turn_events
+from flytrack_v2.train.config import MOTION_NAMES, WORLD_NAMES
+from flytrack_v3.ppo_wave2 import LEVELS, WIDTH, braking, empty_tail, turn_events
 
 from scripts.v3.circuit_io import read, write_new
 
 
-def auc(positive, negative):
-    if not len(positive) or not len(negative):
-        return None
-    ordered = negative.contiguous().sort().values
-    ranks = torch.searchsorted(ordered, positive.contiguous()) + torch.searchsorted(
-        ordered, positive.contiguous(), right=True
-    )
-    return float(ranks.double().mean() / (2 * len(negative)))
+def calibrate(code, valid):
+    """Independent float64 reference for all overlapping, consecutive case 1 windows."""
+    levels = (code[..., 289].double() + code[..., 291].double()) / 2
+    sample = levels.unfold(0, WIDTH, 1).mean(-1)[valid.unfold(0, WIDTH, 1).all(-1)]
+    if not len(sample):
+        raise ValueError("empty D3 calibration stratum")
+    return tuple(round(float(torch.quantile(sample, q)), 6) for q in (0.75, 0.95))
 
 
-def geometry(score, eligible, weak, strong, kinematics):
-    if kinematics.shape != (*score.shape, 4):
-        raise ValueError("invalid geometry")
-    d, b, closing, outward = kinematics.unbind(-1)
-    front = eligible & (b.abs() <= math.pi / 4)
-    near = front & (d <= 0.65) & (closing > 0.05)
-    far = front & (d > 1.2) & (d <= 2) & (outward > 0)
-
-    def desc(m):
-        n = m.sum(0)
-        means = (score * m).sum(0) / n.clamp_min(1)
-        return dict(
-            steps=int(n.sum()),
-            episodes=int((n > 0).sum()),
-            strong=int((strong & m).sum()),
-            weak=int((weak & m).sum()),
-            mean=float(means[n > 0].mean()) if (n > 0).any() else None,
-        ), means[n > 0]
-
-    n, positive = desc(near)
-    f, negative = desc(far)
+def next_second(score, eligible, live, contacts):
+    """D3 diagnostic only. Rank non-overlapping blocks within the given stratum."""
+    t = torch.arange(180, 760, WIDTH)
+    take = eligible[t - 1] & live[t]
+    events = ((contacts == 1) & live).unfold(0, WIDTH, 1).any(-1)[t][take]
+    order = score[t - 1][take].argsort(descending=True, stable=True)
+    n = len(order) // 4
     return dict(
-        near=n, far=f, step_auc=auc(score[near], score[far]), episode_auc=auc(positive, negative)
+        windows=len(events), hits=int(events.sum()), top=n, top_hits=int(events[order[:n]].sum())
     )
 
 
@@ -75,36 +60,50 @@ def inspect(folder, world):
     live = series("live")
     case = series("case")
     code = series("code")
-    group = torch.where(live & (case == 1), 1, torch.where(live & (case == 2), 3, 0))
+    raw = series("raw_odor")
+    present = live & (case == 1)
     if not torch.equal(
-        (group == 1), live & (case == 1) & (series("raw_odor").amax(-1) > 0.001)
+        present, present & (raw.amax(-1) > 0.001) & (code[..., 296] > 0.5)
     ) or not torch.equal(live.sum(0), torch.tensor(meta["episode_lengths"])):
         raise ValueError("case, concentration or episode lengths disagree")
+    group = torch.where(live & (case == 2), 3, 0)
+    group = torch.where(present, torch.where(raw.mean(-1) >= 0.2, 1, 2), group)
     wander = torch.as_tensor(meta["motion_wander"]).long()
+    tags = torch.stack([torch.full_like(wander, WORLD_NAMES.index(world)), wander, 0 * wander], 1)
     pieces = []
+    tail = empty_tail(n, "cpu")
     for i in range(0, len(live), 32):
         block = slice(i, i + 32)
         end = ~live[block]
-        score, eligible = recent_odor(code[block], group[block], end)
-        weak, strong = tails(score, eligible, wander)
+        weight, tail, score, eligible = braking(code[block], group[block], end, tags, tail)
         conflict, regain = turn_events(code[block], group[block], end)
-        pieces.append((score, eligible, weak, strong, conflict, regain))
-    score, eligible, weak, strong, conflict, regain = (
-        torch.cat(v) for v in zip(*pieces, strict=True)
-    )
-    kinematics = series("kinematics")
+        pieces.append((score, eligible, weight, conflict, regain))
+    score, eligible, weight, conflict, regain = (torch.cat(v) for v in zip(*pieces, strict=True))
+    whole = braking(code, group, ~live, tags, empty_tail(n, "cpu"))
+    for x, y in zip((weight, tail, score, eligible), whole, strict=True):
+        torch.testing.assert_close(x, y, rtol=0, atol=0)
     panels = {}
-    for k, which in (("curved", wander == 0), ("wander", wander == 1), ("both", wander >= 0)):
-        panels[k] = geometry(score, eligible & which, weak, strong, kinematics)
+    for i, name in enumerate(MOTION_NAMES):
+        take = wander == i
+        pair = calibrate(code[:, take], present[:, take])
+        if pair != LEVELS[2 * WORLD_NAMES.index(world) + i]:
+            raise ValueError("D3 calibration has changed")
+        panels[name] = dict(
+            levels=pair,
+            eligible=int(eligible[:, take].sum()),
+            selected=int((weight[:, take] > 0).sum()),
+            mass=float(weight[:, take].double().sum()),
+            following=next_second(
+                score[:, take], eligible[:, take], live[:, take], series("hits")[:, take]
+            ),
+        )
     return dict(
         source=meta["sha256"],
         demo=meta["demo"],
         n=n,
         conflicts=int(conflict.sum()),
         regain=int(regain.sum()),
-        strong=int(strong.sum()),
-        weak=int(weak.sum()),
-        eligible=int(eligible.sum()),
+        whole_equals_split=True,
         panels=panels,
     )
 

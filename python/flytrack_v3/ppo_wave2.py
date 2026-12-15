@@ -1,27 +1,30 @@
-"""Wave 2 training losses and schedules. No state, policy or deployment entry point."""
-
-from dataclasses import dataclass
+"""Wave 2 training losses and schedules. Only the training collector retains ORN samples."""
 
 import torch
 from torch.nn import functional as F
 
 from . import ppo_wave
 
-REGISTRATION = "46e830f"
+REGISTRATION = "ea1c16c"
 HOLDOUT = 89600
-ARMS = ("conflict", "bias", "speed_contrast", "kl60")
+ARMS = ("conflict", "bias", "brake", "kl60")
 ALGORITHM = "circuit-wave2-development"
 BIAS = "core.bias"
 BIAS_SHAPE = (1847,)
 BIAS_RATE = 0.1
 BIAS_RADIUS = 0.01
-WIDTH = 5
-MIN_SPREAD = 0.02
-TARGET = 0.04
+WIDTH = 20
 SCALE = 0.05
-CONTRAST_COEF = 0.10
+BRAKE_COEF = 0.025
+# D3 train only. V2 collector order: Puff curved/wander, then Wind curved/wander.
+# Per stratum, 75th and 95th percentiles rounded to six decimals (wave2_precheck).
+LEVELS = (
+    (0.668190, 0.781992),
+    (0.688016, 0.807486),
+    (0.672670, 0.757655),
+    (0.665522, 0.744828),
+)
 TURN_MULTIPLIER = 2.0
-WORLDS_MOTIONS = 4
 START = ppo_wave.START
 DYNAMICS = ppo_wave.DYNAMICS
 GATE = ppo_wave.GATE
@@ -35,14 +38,14 @@ def recipe(arm):
         spec.update(multiplier=TURN_MULTIPLIER, resolution=ppo_wave.RESOLUTION, reacquire_steps=1)
     if arm == "bias":
         spec.update(parameter=BIAS, length=BIAS_SHAPE[0], rate=BIAS_RATE, radius=BIAS_RADIUS)
-    if arm == "speed_contrast":
+    if arm == "brake":
         spec.update(
             window=WIDTH,
-            min_spread=MIN_SPREAD,
-            target=TARGET,
+            levels=[list(row) for row in LEVELS],
             scale=SCALE,
-            weight=CONTRAST_COEF,
-            tails=0.25,
+            weight=BRAKE_COEF,
+            penalty="positive-teacher-excess-huber-v1",
+            denominator="strong",
             strata="world-motion",
         )
     if arm == "kl60":
@@ -93,112 +96,92 @@ def turn_events(code, group, end):
     return conflict, reacquired
 
 
-@torch.no_grad()
-def recent_odor(code, group, end):
-    """Only same-episode, fully observed windows. Return a proxy, never a distance label."""
-    present = _check(code, group, end)
-    if len(group) < WIDTH:
-        raise ValueError("cannot form a complete sensory window")
-    mean = (code[..., 289] + code[..., 291]) * 0.5
-    score = torch.zeros_like(mean)
-    score[WIDTH - 1 :] = mean.unfold(0, WIDTH, 1).mean(-1)
-    eligible = torch.zeros_like(present)
-    eligible[WIDTH - 1 :] = present.unfold(0, WIDTH, 1).all(-1) & ~end[:-1].unfold(
-        0, WIDTH - 1, 1
-    ).any(-1)
-    return score, eligible
+def empty_tail(rows, device):
+    # -1 includes invalid observations and the boundary immediately after a reset.
+    return torch.full((WIDTH - 1, rows), -1.0, dtype=torch.float32, device=device)
 
 
-@torch.no_grad()
-def tails(score, eligible, strata):
-    """Use observation ranks in each world and motion, shared across PPO epochs."""
+def verify_tail(saved, rows, required):
+    """An incomplete training history must not silently turn into a fresh window."""
+    if not required:
+        if "brake_tail" in saved:
+            raise ValueError("unexpected braking history")
+        return
+    x = saved.get("brake_tail")
     if (
-        eligible.dtype != torch.bool
-        or eligible.shape != score.shape
-        or score.ndim != 2
-        or score.requires_grad
-        or strata.shape != score.shape[1:]
+        not isinstance(x, torch.Tensor)
+        or x.shape != (WIDTH - 1, rows)
+        or x.dtype != torch.float32
+        or x.requires_grad
+        or not (((x >= 0) & (x <= 1)) | (x == -1)).all()
     ):
-        raise ValueError("expected time-by-environment training scores")
-    weak = torch.zeros_like(eligible)
-    strong = torch.zeros_like(eligible)
-    for i in range(WORLDS_MOTIONS):
-        valid = eligible & (strata == i)
-        count = valid.sum()
-        k = torch.div(count, 4, rounding_mode="floor")
-        # Sort a fixed size to avoid variable-length host transfers on CUDA.
-        ranked = score.masked_fill(~valid, torch.inf).flatten().sort().values
-        lo, hi = ranked[(k - 1).clamp_min(0)], ranked[(count - k).clamp(0, ranked.numel() - 1)]
-        enough = (k > 0) & (hi >= lo + MIN_SPREAD)
-        weak |= valid & enough & (score <= lo)
-        strong |= valid & enough & (score >= hi)
-    return weak, strong
+        raise ValueError("invalid or missing braking history")
 
 
-@dataclass(frozen=True)
-class Contrast:
-    weak: torch.Tensor
-    strong: torch.Tensor
-    strata: torch.Tensor
+@torch.no_grad()
+def braking(code, group, end, tags, tail):
+    """Form causal, complete 1 s windows independently in each training trajectory.
+
+    A terminal observation still supervises its own decision. No subsequent
+    decision in a reset environment can inherit that observation.
+    """
+    present = _check(code, group, end)
+    n = code.size(1)
+    if (
+        tags.shape != (n, 3)
+        or not ((tags[:, :2] == 0) | (tags[:, :2] == 1)).all()
+        or tail.shape != (WIDTH - 1, n)
+        or tail.dtype != code.dtype
+        or tail.device != code.device
+        or tail.requires_grad
+    ):
+        raise ValueError("invalid training history or stratum")
+    level = (code[..., 289] + code[..., 291]) * 0.5
+    series = torch.cat((tail, level.masked_fill(~present | end, -1)))
+    prior = series[:-1].unfold(0, WIDTH - 1, 1)
+    valid = present & (prior >= 0).all(-1)
+    score = ((prior.sum(-1) + level) / WIDTH).masked_fill(~valid, 0)
+    index = (2 * tags[:, 0] + tags[:, 1]).to(device=code.device, dtype=torch.long)
+    lo, hi = code.new_tensor(LEVELS)[index].unbind(-1)
+    ramp = ((score - lo) / (hi - lo)).clamp(0, 1)
+    weight = ramp.masked_fill(~valid | (group != 1), 0)
+    # Clone so checkpoints do not retain a whole rollout's allocation.
+    return weight, series[-(WIDTH - 1) :].clone(), score, valid
 
 
-def contrast_loss(speed, groups: Contrast, rows):
-    """One-sided relative margin. A uniform change in speed has zero derivative."""
-    strata = groups.strata[rows]
-    if speed.shape != groups.weak[:, rows].shape:
-        raise ValueError("inconsistent speed minibatch")
-    delta, included = [], []
-    for i in range(WORLDS_MOTIONS):
-        group = strata == i
-        weak = groups.weak[:, rows] & group
-        strong = groups.strong[:, rows] & group
-        nw, ns = weak.sum(), strong.sum()
-        included.append((nw > 0) & (ns > 0))
-        delta.append(
-            speed.masked_fill(~weak, 0).sum() / nw.clamp_min(1)
-            - speed.masked_fill(~strong, 0).sum() / ns.clamp_min(1)
-        )
-    ok = torch.stack(included)
-    difference = torch.stack(delta)
-    deficit = F.relu(TARGET - difference) / SCALE
-    penalty = F.huber_loss(deficit, torch.zeros_like(deficit), reduction="none")
-    total = ok.sum()
-    loss = CONTRAST_COEF * penalty.masked_fill(~ok, 0).sum() / total.clamp_min(1)
-    stats = torch.stack((total, difference.detach().masked_fill(~ok, 0).sum()))
-    return loss, stats
+def brake_loss(speed, teacher, weight, group):
+    """No reward for speed increases. Preserve the full strong-group denominator."""
+    if (
+        speed.shape != teacher.shape
+        or speed.shape != weight.shape
+        or speed.shape != group.shape
+        or teacher.requires_grad
+        or weight.requires_grad
+    ):
+        raise ValueError("invalid one-sided brake supervision")
+    strong = group == 1
+    excess = F.relu(speed - teacher)
+    huber = F.huber_loss(excess / SCALE, torch.zeros_like(speed), reduction="none")
+    active = weight.masked_fill(~strong, 0)
+    loss = BRAKE_COEF * (active * huber).sum() / strong.sum().clamp_min(1)
+    return loss, (active * excess.detach()).sum()
 
 
 @torch.no_grad()
 def masks(arm, code, group, end, tags):
-    if arm == "conflict":
-        conflict, regained = turn_events(code, group, end)
-        selected = conflict | regained
-        weights = 1.0 + (TURN_MULTIPLIER - 1.0) * selected.to(code)
-        return weights, dict(
-            w2_conflict=conflict.sum(), w2_regained=regained.sum(), w2_selected=selected.sum()
-        )
-    if arm != "speed_contrast":
-        raise ValueError("no special loss for this arm")
-    if tags.shape != (code.size(1), 3) or not ((tags[:, :2] == 0) | (tags[:, :2] == 1)).all():
-        raise ValueError("invalid world or motion stratum")
-    strata = (tags[:, 0] * 2 + tags[:, 1]).to(code.device)
-    score, eligible = recent_odor(code, group, end)
-    weak, strong = tails(score, eligible, strata)
-    return Contrast(weak, strong, strata), dict(
-        w2_eligible=eligible.sum(), w2_weak=weak.sum(), w2_strong=strong.sum()
+    if arm != "conflict":
+        raise ValueError("expected conflict supervision")
+    conflict, regained = turn_events(code, group, end)
+    selected = conflict | regained
+    weights = 1.0 + (TURN_MULTIPLIER - 1.0) * selected.to(code)
+    return weights, dict(
+        w2_conflict=conflict.sum(), w2_regained=regained.sum(), w2_selected=selected.sum()
     )
 
 
 FIELDS = {
     "conflict": {"w2_conflict", "w2_regained", "w2_selected"},
-    "speed_contrast": {
-        "w2_eligible",
-        "w2_weak",
-        "w2_strong",
-        "w2_pairs",
-        "w2_delta_sum",
-        "w2_loss",
-    },
+    "brake": {"w2_eligible", "w2_selected", "w2_mass", "w2_excess", "w2_loss"},
 }
 
 
@@ -209,7 +192,7 @@ def validate_metrics(row, arm, actor_on, cfg):
     if not keys:
         return
     steps = cfg["rows"] * cfg["rollout_steps"]
-    for name in keys - {"w2_delta_sum", "w2_loss"}:
+    for name in keys - {"w2_excess", "w2_loss", "w2_mass"}:
         x = row[name]
         if not (0 <= x <= steps and int(x) == x):
             raise ValueError("invalid auxiliary count")
@@ -218,12 +201,13 @@ def validate_metrics(row, arm, actor_on, cfg):
         if not max(c, r) <= n <= c + r:
             raise ValueError("invalid conflict coverage")
     else:
-        n = row["w2_pairs"]
+        n, mass, excess = (row[k] for k in ("w2_selected", "w2_mass", "w2_excess"))
         if (
-            n > WORLDS_MOTIONS * cfg["minibatches"] * row["epochs_run"]
-            or row["w2_weak"] + row["w2_strong"] > row["w2_eligible"]
-            or not 0 <= row["w2_loss"] <= 2
-            or abs(row["w2_delta_sum"]) > 0.5 * n
-            or (not n and row["w2_loss"] != 0)
+            n > row["w2_eligible"]
+            or not 0 <= mass <= n
+            or (mass > 0) != (n > 0)
+            or not 0 <= excess <= 0.5 * mass + 1e-5
+            or not 0 <= row["w2_loss"] <= BRAKE_COEF * 0.5 / SCALE
+            or (not n and (row["w2_loss"] != 0 or excess != 0))
         ):
-            raise ValueError("invalid contrast coverage")
+            raise ValueError("invalid brake coverage")

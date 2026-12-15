@@ -14,6 +14,7 @@ from flytrack_v2.train.ppo import PPOCollector as ParentCollector
 from flytrack_v2.world.teacher import OcclusionTeacher, PrivilegedTeacher
 from flytrack_v2.world.wind import WindConfig
 
+from . import ppo_wave2
 from .world import WORLD_VERSION, V3World
 
 
@@ -99,6 +100,8 @@ class PPOCollector(ParentCollector):
         self.speed_limit_acceleration = speed["limit_acceleration"]
         self.catchup_min_distance_m = speed["catchup_min_distance_m"]
         self.seen_occlusion = torch.zeros(self.rows, dtype=torch.bool, device=device)
+        if config.get("wave2", {}).get("arm") == "brake":
+            self.brake_tail = ppo_wave2.empty_tail(self.rows, device)
         self.applied = "applied_ratio" in config or "exploration" in config
         if self.applied:
             self.applied_previous = torch.zeros(self.rows, 2, device=device)
@@ -108,6 +111,9 @@ class PPOCollector(ParentCollector):
         saved["world_version"] = WORLD_VERSION
         if self.applied:
             saved["applied_previous"] = self.applied_previous.detach().cpu().clone()
+        if hasattr(self, "brake_tail"):
+            saved["brake_tail"] = self.brake_tail.detach().cpu().clone()
+            ppo_wave2.verify_tail(saved, self.rows, True)
         verify_worlds(saved)
         return saved
 
@@ -118,4 +124,8 @@ class PPOCollector(ParentCollector):
 
             verify_applied_boundary(saved, self.rows)
             self.applied_previous = saved["applied_previous"].to(self.device).clone()
+        brake = hasattr(self, "brake_tail")
+        ppo_wave2.verify_tail(saved, self.rows, brake)
+        if brake:
+            self.brake_tail = saved["brake_tail"].to(self.device).clone()
         super().restore(saved)

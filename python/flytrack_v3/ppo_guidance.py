@@ -138,6 +138,7 @@ def guided_update(
     *,
     objective,
     tags,
+    brake=None,
     actor_on,
     kick_lambda,
     micro_batch,
@@ -158,7 +159,8 @@ def guided_update(
     n = rollout.code.shape[1]
     k = settings.minibatches
     if (
-        objective not in (*ARMS, "advisor", "conflict", "speed_contrast")
+        objective not in (*ARMS, "advisor", "conflict", "brake")
+        or (objective == "brake") != (brake is not None)
         or not actor_on
         or speed_trains_readout
         or k < 1
@@ -190,8 +192,8 @@ def guided_update(
     adaptive = objective == "advisor"
     if adaptive:
         (speed_weights, turn_weights, policy_weights), diagnostics = ppo_wave.advisor(rollout)
-    second = objective in ("conflict", "speed_contrast")
-    if second:
+    second = objective in ("conflict", "brake")
+    if objective == "conflict":
         selection, diagnostics = ppo_wave2.masks(
             objective,
             rollout.code,
@@ -199,7 +201,14 @@ def guided_update(
             rollout.terminated | rollout.truncated,
             tags,
         )
-        matched = rollout.code.new_zeros(2)
+    if objective == "brake":
+        selection, valid = brake
+        diagnostics = dict(
+            w2_selected=(selection > 0).sum(),
+            w2_eligible=valid.sum(),
+            w2_mass=selection.sum(),
+        )
+        excess_sum = rollout.code.new_zeros(())
     aggregate = rollout.code.new_zeros(4, dtype=torch.long)
     extra_sum = rollout.code.new_zeros(())
     for _epoch in range(settings.epochs):
@@ -282,9 +291,11 @@ def guided_update(
                     turn = ppo.occlusion_speed_term(
                         mode[..., 1], tl, turn_table[group.long()], turn_counts, turn_scale_rad_s
                     )
-                    if objective == "speed_contrast":
-                        bonus, support = ppo_wave2.contrast_loss(mode[..., 0], selection, rows)
-                        matched += support
+                    if objective == "brake":
+                        bonus, excess = ppo_wave2.brake_loss(
+                            mode[..., 0], sl, selection[:, rows], group
+                        )
+                        excess_sum += excess
                     else:
                         bonus, coverage = auxiliary(
                             objective,
@@ -313,9 +324,9 @@ def guided_update(
     metrics["value_mean"] = values.mean()
     metrics["return_mean"] = returns.mean()
     metrics["epochs_run"] = rollout.code.new_tensor(float(_epoch + 1))
-    if objective == "speed_contrast":
+    if objective == "brake":
         diagnostics.update(
-            w2_pairs=matched[0], w2_delta_sum=matched[1], w2_loss=extra_sum / ((_epoch + 1) * k)
+            w2_excess=excess_sum / (_epoch + 1), w2_loss=extra_sum / ((_epoch + 1) * k)
         )
     if adaptive or second:
         metrics.update(diagnostics)

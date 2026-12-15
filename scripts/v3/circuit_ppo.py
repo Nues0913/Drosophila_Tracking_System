@@ -26,6 +26,7 @@ from flytrack_v2.train.ppo import (
     schedule,
     steps_teacher,
 )
+from flytrack_v3 import ppo_guidance
 from flytrack_v3.circuit import (
     FROZEN_VERSION,
     PLASTIC,
@@ -213,6 +214,7 @@ def step_count(optimizer):
 def check_history(history, cfg, step):
     if len(history) != step or not 1 <= step <= cfg["updates"]:
         raise ValueError("inconsistent PPO history length")
+    treatment = ppo_guidance.check_guidance(cfg, parameters(256, 306)) if "step2" in cfg else None
     shaped = "approach_cost" in cfg
     if shaped and cfg["approach_cost"] != approach_spec():
         raise ValueError("unregistered approach cost")
@@ -251,6 +253,7 @@ def check_history(history, cfg, step):
         ):
             raise ValueError("inconsistent training reward accounting")
         plan = schedule(u, cfg)
+        ppo_guidance.check_metrics(row, treatment, plan, cfg)
         epochs = int(row["epochs_run"])
         if (
             row["update"] != u + 1
@@ -293,6 +296,25 @@ def verify_checkpoint(saved, record, identity):
         or record["last_update"].get("checkpoint_kl_samples") != cfg["rows"] * cfg["rollout_steps"]
     ):
         raise ValueError("missing final-policy KL")
+    if "step2" in cfg and (
+        speed
+        or identity["variant"] != "VO2"
+        or identity["seed"] != 1
+        or identity["collection_seed"] != 1_240_100_000
+        or identity["kl_reference"]["mode"] != "vo2"
+        or identity["circuit_limits"]
+        != asdict(
+            Fit(
+                seed=1_240_100_000,
+                lr=3e-4,
+                chemical_factor=1.0,
+                tau_factor=1.0,
+                max_delta=0.25,
+                pair_weight=0,
+            )
+        )
+    ):
+        raise ValueError("invalid Step 2 training identity")
     if speed and "applied_ratio" in cfg:
         raise ValueError("action likelihood requires a frozen readout")
     actor, critic = check_history(saved["history"], cfg, step)
@@ -466,6 +488,10 @@ def _learn(
     turn = cfg["occlusion_turn"]
     applied = ratio is not None and plan.actor_on
     update = update_applied if applied else ppo_update
+    extra = {"action_log_ratio": ratio} if applied else {}
+    if "step2" in cfg and plan.actor_on:
+        update = ppo_guidance.guided_update
+        extra = dict(objective=cfg["step2"]["arm"], tags=collector.tags)
     metrics = update(
         learner.p,
         critic,
@@ -484,7 +510,7 @@ def _learn(
         speed_trains_readout=False,
         speed_groups=tuple(speed["groups"]),
         turn_groups=tuple(turn["groups"]),
-        **({"action_log_ratio": ratio} if applied else {}),
+        **extra,
     )
     row = dict(
         update=u + 1,
@@ -519,11 +545,12 @@ def configure_reward(cfg, args):
     applied = getattr(args, "applied_ratio", False)
     scaled = getattr(args, "small_exploration", False)
     guided = getattr(args, "stronger_speed_guidance", False)
-    if not args.approach_cost and not applied and not scaled and not guided:
+    step2 = getattr(args, "step2", None)
+    if not args.approach_cost and not applied and not scaled and not guided and step2 is None:
         return cfg
     if (
         args.speed_control is not None
-        or sum((applied, args.approach_cost, scaled, guided)) > 1
+        or sum((applied, args.approach_cost, scaled, guided, step2 is not None)) > 1
         or args.parent != "VO2"
         or args.seed not in range(1, 6)
         or args.anchor != "vo2"
@@ -532,11 +559,15 @@ def configure_reward(cfg, args):
         or (args.chemical_factor, args.tau_factor, args.max_delta) != (1, 1, 0.25)
     ):
         raise ValueError("choose one comparison on the matched fixed-readout VO2 recipe")
-    if guided:
+    if guided or step2 is not None:
         speed = cfg["occlusion_speed"]
         if args.seed != 1 or speed["coef"] != 0.02 or speed["trains_readout"]:
             raise ValueError("speed guidance requires the registered seed-1 speed objective")
-        return dict(cfg, occlusion_speed=dict(speed, coef=0.10))
+        result = dict(cfg, occlusion_speed=dict(speed, coef=0.10))
+        if step2 is not None:
+            result["step2"] = ppo_guidance.recipe(step2)
+            ppo_guidance.check_guidance(result, cfg)
+        return result
     if scaled:
         return dict(cfg, exploration=exploration_spec())
     if applied:
@@ -601,7 +632,9 @@ def run(args):
     cfg = parameters(args.envs, args.updates, args.epochs, args.minibatches, args.lr)
     paired = None
     if structural and (
-        getattr(args, "small_exploration", False) or getattr(args, "stronger_speed_guidance", False)
+        getattr(args, "small_exploration", False)
+        or getattr(args, "stronger_speed_guidance", False)
+        or getattr(args, "step2", None) is not None
     ):
         raise ValueError("exploration and guidance studies require the original VO2 graph")
     if structural:
@@ -913,6 +946,11 @@ def arguments(argv=None):
         "--match-main",
         type=Path,
         help="With --anchor structural-parent, inherit the VO2 reward and action likelihood.",
+    )
+    parser.add_argument(
+        "--step2",
+        choices=ppo_guidance.ARMS,
+        help="Original seed-1 D3 only. Add one training loss to the A-3 recipe.",
     )
     parser.add_argument(
         "--stronger-speed-guidance",

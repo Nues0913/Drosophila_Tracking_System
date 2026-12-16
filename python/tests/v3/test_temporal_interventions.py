@@ -329,3 +329,61 @@ def test_exchange_effects_separate_an_interaction_from_a_main_effect():
     assert repeated(np.array([1.0, 2.0, 3.0]), np.array([1, 1, 4])).tolist() == [1.5, 3.0]
     with pytest.raises(ValueError):
         effects(np.ones(7))
+
+
+def test_first_return_partition_counts_leak_between_hops_only_once():
+    from scipy.sparse import csr_matrix
+
+    from scripts.v3.temporal_returns import partition
+
+    matrix = csr_matrix(np.array([[0.0, -0.2], [0.4, 0.0]]))
+    src, dst = np.array([0, 1]), np.array([1, 0])
+    v = np.array([[1.0, -1.0], [0.0, 0.0]])
+    leak = np.full((2, 1), 0.5)
+    for n in (1, 2, 3, 4, 5):
+        direct, pure, rest, per, error = partition(
+            matrix,
+            src,
+            dst,
+            np.array([0.4, -0.2]),
+            np.array([0]),
+            v,
+            [np.ones_like(v)] * n,
+            {n: np.ones((1, 2))},
+            leak,
+            1 - leak,
+        )
+        exact = np.linalg.matrix_power(0.5 * np.eye(2) + 0.5 * matrix.toarray(), n) @ v
+        assert error < 1e-12
+        np.testing.assert_allclose(direct, exact[0])
+        np.testing.assert_allclose(pure, 0.5**n * v[0])
+        np.testing.assert_allclose(rest, 0, atol=1e-15)
+        np.testing.assert_allclose(per[0], 0)
+        np.testing.assert_allclose(per[1], direct - pure, atol=1e-15)
+        if n == 3:
+            assert per[1, 0] == pytest.approx(-0.03)
+
+
+def test_a_longer_cycle_does_not_count_as_a_direct_return():
+    from scipy.sparse import csr_matrix
+
+    from scripts.v3.temporal_returns import partition, partners
+
+    matrix = csr_matrix(np.roll(np.eye(3), 1, axis=0))
+    v = np.array([[1.0], [0.0], [0.0]])
+    empty = np.empty(0, dtype=np.int64)
+    whole, pure, other, edges, _ = partition(
+        matrix,
+        empty,
+        empty,
+        np.array([]),
+        np.array([0]),
+        v,
+        [np.ones_like(v)] * 3,
+        {3: np.ones((1, 1))},
+        np.zeros_like(v),
+        np.ones_like(v),
+    )
+    assert whole.item() == other.item() == 1 and pure.item() == 0 and len(edges) == 0
+    with pytest.raises(ValueError, match="return|pair"):
+        partners(np.array([0]), np.array([1]), 3)

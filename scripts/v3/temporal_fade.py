@@ -203,14 +203,52 @@ def historical(wave, events):
     return results, recordings
 
 
+def trajectory_components(p, d):
+    """Decompose native steering around the same fades. No new fit or direction target."""
+    _, now, j, side = eligible(
+        d["raw_odor"][START:STOP], d["sensor"][START:STOP, :, 8] > 0.5, d["live"][START:STOP]
+    )
+    if not len(now):
+        return {}
+    # Relative to the last strong odor sample, then 250 and 500 ms later.
+    t = now[:, None] + START + np.array([-10, -5, 0])
+    lane = j[:, None]
+    history = side[:, None]
+    r = p.readout
+    norm = (d["dn"][t, lane].astype(float) - r.rate_mean.numpy()) / r.rate_scale.numpy()
+    contributions = (norm @ r.steer_means.numpy().astype(float)) * r.steer_weight.numpy()
+    linear = contributions.sum(-1) + float(r.turn_bias)
+    w = d["action"][t, lane, 1].astype(float)
+    require(
+        np.max(abs(w - p.contract.omega_max * np.tanh(linear))) <= 2e-5, "turn decomposition error"
+    )
+    code = d["sensor"][t, lane].astype(float)
+    arrays = {n: history * contributions[..., i] for i, n in enumerate(r.steer_types)}
+    arrays.update(
+        bias=history * np.full_like(w, float(r.turn_bias)),
+        latent=history * linear,
+        turn=history * w,
+        antenna_match=0.5 + 0.5 * np.sign(history * (code[..., 4] - code[..., 5])),
+        orn_0_match=0.5 + 0.5 * np.sign(history * (code[..., 0] - code[..., 2])),
+        orn_1_match=0.5 + 0.5 * np.sign(history * (code[..., 1] - code[..., 3])),
+        toward_goal=0.5 + 0.5 * np.sign(w * d["kinematics"][t, lane, 1]),
+    )
+    return {
+        str(d["seed"][k]): {label: v[j == k].mean(0).tolist() for label, v in arrays.items()}
+        for k in np.unique(j)
+    }
+
+
 def autonomous(wave, folder, world):
     p = load_a3(wave)
     results = {}
     records = {}
     for split in ("collect", "mechanism"):
         blocks = []
+        parts = {}
         for motion in ("curved", "wander"):
             d, _, _ = load_packet(folder, world, split, motion, p)
+            parts.update(trajectory_components(p, d))
             blocks.append(
                 dict(
                     id=[f"{motion}-{k}" for k in d["seed"]],
@@ -222,6 +260,11 @@ def autonomous(wave, folder, world):
                 )
             )
         results[split], records[split] = measure(blocks)
+        require(len(parts) == results[split]["all"]["episodes"], "unpaired attribution")
+        results[split]["components"] = {
+            k: np.mean([v[k] for v in parts.values()], 0).tolist()
+            for k in next(iter(parts.values()), {})
+        }
         print(world, split, results[split]["all"], flush=True)
     return results, records
 

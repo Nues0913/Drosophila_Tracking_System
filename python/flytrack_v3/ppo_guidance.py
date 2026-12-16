@@ -7,7 +7,7 @@ import torch.nn.functional as F
 from flytrack_v2.train import ppo
 from flytrack_v2.train.config import WORLD_NAMES
 
-from . import ppo_wave, ppo_wave2
+from . import ppo_bias3, ppo_wave, ppo_wave2
 
 ARMS = ("turn", "center", "gap")
 WIND = WORLD_NAMES.index("wind")
@@ -139,6 +139,7 @@ def guided_update(
     objective,
     tags,
     brake=None,
+    bias_trial=None,
     actor_on,
     kick_lambda,
     micro_batch,
@@ -156,10 +157,17 @@ def guided_update(
     The nonlinear mean and difference terms must see the whole minibatch at once.
     Warmup and the unmodified A-3 comparison continue to use V2's original update.
     """
+    if (objective in ppo_bias3.ARMS) != (bias_trial is not None):
+        raise ValueError("missing or unexpected bias treatment")
+    if bias_trial is not None:
+        if bias_trial.arm != objective or settings.grad_clip != ppo_bias3.CLIP:
+            raise ValueError("unmatched bias trial")
+        if objective == "combine":
+            objective = "conflict"
     n = rollout.code.shape[1]
     k = settings.minibatches
     if (
-        objective not in (*ARMS, "advisor", "conflict", "brake")
+        objective not in (*ARMS, "advisor", "conflict", "brake", *ppo_bias3.ARMS)
         or (objective == "brake") != (brake is not None)
         or not actor_on
         or speed_trains_readout
@@ -296,6 +304,8 @@ def guided_update(
                             mode[..., 0], sl, selection[:, rows], group
                         )
                         excess_sum += excess
+                    elif bias_trial is not None:
+                        bonus = loss.new_zeros(())
                     else:
                         bonus, coverage = auxiliary(
                             objective,
@@ -309,11 +319,17 @@ def guided_update(
                         )
                         aggregate += coverage
                     extra_sum += bonus.detach()
+            if bias_trial is not None:
+                bonus = bias_trial.loss(mode[..., 0], rows)
             terms.update(speed_loss=speed.detach(), turn_loss=turn.detach())
             exact = speed_coef * speed + turn_coef * turn
             (loss + exact + bonus).backward()
             terms["critic_grad_norm"] = ppo._clip_and_step(critic_optimizer, settings.grad_clip)
-            terms["actor_grad_norm"] = ppo._clip_and_step(actor_optimizer, settings.grad_clip)
+            terms["actor_grad_norm"] = (
+                bias_trial.step(actor_optimizer)
+                if bias_trial is not None
+                else ppo._clip_and_step(actor_optimizer, settings.grad_clip)
+            )
             if not torch.isfinite(terms["actor_grad_norm"] + terms["critic_grad_norm"]):
                 raise ValueError("nonfinite Step 2 gradient")
             for key, val in terms.items():
@@ -328,6 +344,11 @@ def guided_update(
         diagnostics.update(
             w2_excess=excess_sum / (_epoch + 1), w2_loss=extra_sum / ((_epoch + 1) * k)
         )
+    if bias_trial is not None:
+        metrics.update(bias_trial.metrics())
+        if second:
+            metrics.update(diagnostics)
+        return metrics
     if adaptive or second:
         metrics.update(diagnostics)
         return metrics

@@ -492,7 +492,19 @@ def report(root, arm, out):
 
 
 @torch.no_grad()
-def measure_packet(root, out, arm, rev, c, verified, panels, *, bias_audit=None, details=None):
+def measure_packet(
+    root,
+    out,
+    arm,
+    rev,
+    c,
+    verified,
+    panels,
+    *,
+    bias_audit=None,
+    details=None,
+    performance_only=False,
+):
     """Use the same trace, actuator and scenario checks after endpoint verification."""
     dynamics, endpoint, vectors = verified
     n_cells = sum(map(len, panels.values()))
@@ -513,7 +525,7 @@ def measure_packet(root, out, arm, rev, c, verified, panels, *, bias_audit=None,
             and summary["checkpoint"] == endpoint
             and summary["inputs"] == dict(frozen=c.initial_frozen, dynamics=dynamics)
             and summary["tf32"] is False
-            and len(summary["stimuli"]) == 4
+            and len(summary["stimuli"]) == (0 if performance_only else 4)
             and len(summary["cells"]) == n_cells,
             "mismatched evaluation",
         )
@@ -578,7 +590,7 @@ def measure_packet(root, out, arm, rev, c, verified, panels, *, bias_audit=None,
                     del t
             records[str(offset)] = order
             results[str(offset)] = {world: metrics(*data) for world, data in samples.items()}
-        stimuli = [stimulus(c.policy, z, i) for i in range(4)]
+        stimuli = [] if performance_only else [stimulus(c.policy, z, i) for i in range(4)]
     require(sum(map(len, records.values())) == n_cells * 4 * N, "incomplete model")
     return write_new(
         out / "model.json",

@@ -2,6 +2,7 @@
 
 import torch
 from flytrack_core.contracts import file_sha256
+from flytrack_v3 import ppo_bias3
 from flytrack_v3 import ppo_wave2 as wave
 from flytrack_v3.circuit import (
     FROZEN_VERSION,
@@ -21,11 +22,17 @@ def active(card):
     if not card:
         return False
     info = card["identity"]
-    return (
-        info.get("algorithm") == wave.ALGORITHM
-        and info["config"]["wave2"]["arm"] == "bias"
-        and card["step"] > 20
-    )
+    cfg = info["config"]
+    if "bias3" in cfg:
+        from scripts.v3.circuit_ppo import parameters
+
+        if info.get("algorithm") != ppo_bias3.ALGORITHM or cfg != ppo_bias3.configure(
+            parameters(256, 306), cfg["bias3"]["arm"]
+        ):
+            return False
+    elif info.get("algorithm") != wave.ALGORITHM:
+        return False
+    return cfg["wave2"]["arm"] == "bias" and card["step"] > 20
 
 
 def verify_bias(saved, card):

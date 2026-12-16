@@ -25,7 +25,7 @@ from flytrack_v2.train.ppo import (
     ppo_update,
     steps_teacher,
 )
-from flytrack_v3 import ppo_guidance, ppo_wave, ppo_wave2
+from flytrack_v3 import ppo_bias3, ppo_guidance, ppo_wave, ppo_wave2
 from flytrack_v3.circuit import (
     FROZEN_VERSION,
     PLASTIC,
@@ -221,7 +221,11 @@ def check_history(history, cfg, step):
     if "wave1" in cfg and cfg != ppo_wave.configure(parameters(256, 306), wave):
         raise ValueError("noncanonical wave PPO settings")
     second = cfg.get("wave2", {}).get("arm")
-    if "wave2" in cfg and cfg != ppo_wave2.configure(parameters(256, 306), second):
+    final = cfg.get("bias3", {}).get("arm")
+    if "bias3" in cfg:
+        if cfg != ppo_bias3.configure(parameters(256, 306), final):
+            raise ValueError("noncanonical final bias configuration")
+    elif "wave2" in cfg and cfg != ppo_wave2.configure(parameters(256, 306), second):
         raise ValueError("noncanonical Wave 2 configuration")
     treatment = ppo_guidance.check_guidance(cfg, parameters(256, 306)) if "step2" in cfg else None
     shaped = "approach_cost" in cfg
@@ -264,7 +268,10 @@ def check_history(history, cfg, step):
             raise ValueError("inconsistent training reward accounting")
         plan = ppo_wave.plan(cfg, u)
         ppo_wave.validate_metrics(row, wave, plan.actor_on)
-        ppo_wave2.validate_metrics(row, second, plan.actor_on, cfg)
+        ppo_wave2.validate_metrics(
+            row, "conflict" if final == "combine" else second, plan.actor_on, cfg
+        )
+        ppo_bias3.validate_metrics(row, final, plan.actor_on, cfg)
         elapsed_steps = ppo_wave.units(cfg, u + 1) * 32 if wave else (u + 1) * cfg["rollout_steps"]
         ppo_guidance.check_metrics(row, treatment, plan, cfg)
         epochs = int(row["epochs_run"])
@@ -298,7 +305,13 @@ def verify_checkpoint(saved, record, identity):
         or saved["identity"] != identity
         or record["identity"] != identity
         or identity["algorithm"]
-        not in (ALGORITHM, SPEED_STUDY, ppo_wave.ALGORITHM, ppo_wave2.ALGORITHM)
+        not in (
+            ALGORITHM,
+            SPEED_STUDY,
+            ppo_wave.ALGORITHM,
+            ppo_wave2.ALGORITHM,
+            ppo_bias3.ALGORITHM,
+        )
         or identity["study"] != (STUDY if speed else "circuit-development")
         or set(saved["weights"]) != names
         or record["step"] != step
@@ -310,7 +323,10 @@ def verify_checkpoint(saved, record, identity):
     wave = "wave1" in cfg
     if second:
         ppo_wave2.verify_tail(saved["collector"], cfg["rows"], cfg["wave2"]["arm"] == "brake")
-    if second != (identity["algorithm"] == ppo_wave2.ALGORITHM):
+    final = "bias3" in cfg
+    if final != (identity["algorithm"] == ppo_bias3.ALGORITHM):
+        raise ValueError("final bias identity mismatch")
+    if second != (identity["algorithm"] in (ppo_wave2.ALGORITHM, ppo_bias3.ALGORITHM)):
         raise ValueError("Wave 2 identity mismatch")
     if second:
         if (
@@ -375,6 +391,7 @@ def verify_checkpoint(saved, record, identity):
     if speed and "applied_ratio" in cfg:
         raise ValueError("action likelihood requires a frozen readout")
     actor, critic = check_history(saved["history"], cfg, step)
+    ppo_bias3.validate(saved, cfg, actor)
     if speed and (
         identity["extra"] != SPEED_GROUP
         or not actor
@@ -515,6 +532,7 @@ def _learn(
     checkpoint_diagnostics,
     diagnostic_log_std,
 ):
+    start_clock = time.monotonic()
     plan = ppo_wave.plan(cfg, u)
     arm = cfg.get("wave1", {}).get("arm")
     elapsed_steps = ppo_wave.units(cfg, u + 1) * 32 if arm else (u + 1) * cfg["rollout_steps"]
@@ -569,6 +587,14 @@ def _learn(
         extra = dict(objective=arm or second or cfg["step2"]["arm"], tags=collector.tags)
         if second == "brake":
             extra["brake"] = (weights, valid)
+    trial = getattr(collector, "bias_trial", None)
+    if ("bias3" in cfg) != (trial is not None):
+        raise ValueError("wrong collector for grouped clipping")
+    if trial is not None:
+        trial.observe(rollout)
+        if plan.actor_on:
+            update = ppo_guidance.guided_update
+            extra = dict(objective=trial.arm, tags=collector.tags, bias_trial=trial)
     metrics = update(
         learner.p,
         critic,
@@ -604,6 +630,15 @@ def _learn(
         row["checkpoint_kl_samples"] = rollout.logp.numel()
     if not all(math.isfinite(x) for x in row.values()):
         raise ValueError("nonfinite PPO update")
+    if trial is not None:
+        print(
+            "BIAS3_TIME",
+            u + 1,
+            int(plan.actor_on),
+            round(time.monotonic() - start_clock, 6),
+            round(trial.reference_seconds, 6),
+            flush=True,
+        )
     learner.step = u + 1
     return row, rollout
 
@@ -625,9 +660,12 @@ def configure_reward(cfg, args):
     step2 = getattr(args, "step2", None)
     wave = getattr(args, "wave1", None)
     second = getattr(args, "wave2", None)
-    if wave is not None and second is not None:
+    final = getattr(args, "bias3", None)
+    if sum(k is not None for k in (wave, second, final)) > 1:
         raise ValueError("mixed waves")
-    if wave is not None or second is not None:
+    if (getattr(args, "bias3_reference", None) is not None) != (final in ("protect", "combine")):
+        raise ValueError("wrong frozen A-3 reference argument")
+    if wave is not None or second is not None or final is not None:
         if (
             args.parent != "VO2"
             or args.seed != 1
@@ -647,6 +685,8 @@ def configure_reward(cfg, args):
             or (args.chemical_factor, args.tau_factor, args.max_delta) != (1, 1, 0.25)
         ):
             raise ValueError("Wave 1 requires a single registered A-3 comparison")
+        if final is not None:
+            return ppo_bias3.configure(cfg, final)
         if second is not None:
             return ppo_wave2.configure(cfg, second)
         return ppo_wave.configure(cfg, wave)
@@ -741,6 +781,8 @@ def run(args):
         or getattr(args, "step2", None) is not None
         or getattr(args, "wave1", None) is not None
         or getattr(args, "wave2", None) is not None
+        or getattr(args, "bias3", None) is not None
+        or getattr(args, "bias3_reference", None) is not None
     ):
         raise ValueError("exploration and guidance studies require the original VO2 graph")
     if structural:
@@ -881,6 +923,8 @@ def run(args):
         study="circuit-development",
         algorithm=ppo_wave.ALGORITHM
         if "wave1" in cfg
+        else ppo_bias3.ALGORITHM
+        if "bias3" in cfg
         else ppo_wave2.ALGORITHM
         if second
         else ALGORITHM,
@@ -909,6 +953,13 @@ def run(args):
     if retention is not None:
         verify_qualification(identity)
     collector = PPOCollector(p, teacher, cfg, seed, device)
+    if "bias3" in cfg:
+        frozen = None
+        if cfg["bias3"]["guard"] is not None:
+            with torch.random.fork_rng(devices=[device] if device.type == "cuda" else []):
+                frozen = ppo_bias3.checked_policy(build, args.bias3_reference, p)
+            separate(p, frozen, critic, learner.optimizer, bias_study=bias)
+        collector.bias_trial = ppo_bias3.Training(cfg, p, frozen)
     history = []
     elapsed = 0.0
     if speed:
@@ -942,6 +993,8 @@ def run(args):
         elapsed = record["fit_seconds"]
         generator.set_state(saved["update_rng"])
         collector.restore(saved["collector"])
+        if "bias3" in cfg:
+            collector.bias_trial.restore(saved["bias3"])
         p.restore_rest_state(saved["rest"])
         teacher.restore_rest_state(saved["teacher_rest"])
         collector.teacher_initial = saved["teacher_rest"].to(device).expand(cfg["rows"], -1).clone()
@@ -1029,6 +1082,8 @@ def run(args):
             update_rng=generator.get_state(),
             history=history,
         )
+        if "bias3" in cfg:
+            state["bias3"] = collector.bias_trial.checkpoint()
         folder = args.out / str(until)
         folder.mkdir(parents=True, exist_ok=False)
         peak = torch.cuda.max_memory_allocated() / 2**20 if device.type == "cuda" else None
@@ -1079,6 +1134,8 @@ def arguments(argv=None):
     parser.add_argument("--collections", type=Path, nargs=8)
     parser.add_argument("--seed", type=int, choices=range(1, 6), default=1)
     parser.add_argument("--resume", type=Path)
+    parser.add_argument("--bias3", choices=ppo_bias3.ARMS)
+    parser.add_argument("--bias3-reference", type=Path)
     parser.add_argument("--wave2", choices=ppo_wave2.ARMS, help="Seed 1 only, D3, u20 then resume.")
     parser.add_argument(
         "--wave1",

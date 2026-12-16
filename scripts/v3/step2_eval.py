@@ -122,7 +122,7 @@ def perform(models, arm, weights, out, revision):
 
 
 @torch.no_grad()
-def measure(c, record, arm, weights, out, revision, panels):
+def measure(c, record, arm, weights, out, revision, panels, *, performance_only=False):
     """Shared post-training measurements on the caller's registered development offsets."""
     cfg, _ = settings()
     p = c.policy.eval().requires_grad_(False)
@@ -131,7 +131,10 @@ def measure(c, record, arm, weights, out, revision, panels):
     if initial["frozen"] != c.initial_frozen:
         from scripts.v3.wave2_bias import active, evaluation_key
 
-        if arm != "bias" or not active(record):
+        expected = (
+            record["identity"]["config"].get("bias3", {}).get("arm", "bias") if record else None
+        )
+        if arm != expected or not active(record):
             raise ValueError("altered readout")
         key = evaluation_key(c, record)
         inputs = dict(frozen=key["bias_audit"]["restored"], dynamics=key["dynamics"])
@@ -168,17 +171,19 @@ def measure(c, record, arm, weights, out, revision, panels):
             del actor, odor
             check_frozen(p, initial)
             gc.collect()
-    with MatchedInference() as mode:
-        p.refresh_rest_state(full=True)
-        for i in range(4):
-            folder = out / f"stimulus-{i}"
-            probe(c, i, folder)
-            stimuli[str(i)] = file_sha256(folder / "result.json")
-            check_frozen(p, initial)
-    if (
-        not mode.calls
-        or sum(x["rows"] for x in counts.values()) != sum(map(len, panels.values())) * 4 * N
-    ):
+    calls = 0
+    if not performance_only:
+        with MatchedInference() as mode:
+            p.refresh_rest_state(full=True)
+            for i in range(4):
+                folder = out / f"stimulus-{i}"
+                probe(c, i, folder)
+                stimuli[str(i)] = file_sha256(folder / "result.json")
+                check_frozen(p, initial)
+            calls = mode.calls
+    if (not performance_only and not calls) or sum(x["rows"] for x in counts.values()) != sum(
+        map(len, panels.values())
+    ) * 4 * N:
         raise ValueError("incomplete evaluation")
     return write_new(
         out / "summary.json",
@@ -188,7 +193,7 @@ def measure(c, record, arm, weights, out, revision, panels):
             device=torch.cuda.get_device_name(),
             torch=str(torch.__version__),
             inputs=inputs,
-            matmuls=mode.calls,
+            matmuls=calls,
             tf32=False,
             cells=counts,
             stimuli=stimuli,

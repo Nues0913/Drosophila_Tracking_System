@@ -248,3 +248,39 @@ def test_actuator_components_are_evaluated_only_at_valid_observable_cues():
         trajectory_components(p, d)
     d["live"][:] = False
     assert not trajectory_components(p, d)
+
+
+def test_reverse_control_changes_only_past_sensory_order():
+    from scripts.v3.temporal_order import counterfactual
+
+    x = torch.arange(40 * 2 * 298).reshape(40, 2, 298)
+    x[..., 296:] = 1
+    live = torch.ones(2, dtype=torch.bool)
+    y = counterfactual(x, live)
+    assert torch.equal(y[-1], x[-1]) and torch.equal(y[..., :288], x[..., :288])
+    assert torch.equal(y[..., 294:], x[..., 294:]) and torch.equal(
+        y[0, :, 288:294], x[-2, :, 288:294]
+    )
+    assert torch.equal(y.sum(0), x.sum(0)) and torch.equal(counterfactual(y, live), x)
+    x[8, 0, -1] = 0
+    with pytest.raises(ValueError, match="missing channels"):
+        counterfactual(x, live)
+
+
+def test_equal_input_differences_are_signed_per_episode():
+    from scripts.v3.temporal_order import table
+
+    x = np.zeros((15, 128, 12))
+    m = np.zeros((15, 128, 4))
+    m[..., 1:] = np.array([1.0, -1.0, 1.0])
+    m[7:, :, 1:] *= -1
+    x[..., 1] = m[..., 1]
+    x[..., 0] = 0.2 + 0.05 * m[..., 3]
+    y = x.copy()
+    y[..., 1] *= -1
+    y[..., 0] = 0.2
+    entry = table(dict(original=x, reverse=y, movement=m, live=np.ones((15, 128), bool)))
+    assert entry["side"]["difference"] == 1
+    assert entry["gap"]["difference"] == pytest.approx(0.1)
+    assert entry["outward"]["difference"] == pytest.approx(0.1)
+    assert entry["absolute_change"] == pytest.approx([0.05, 2.0])

@@ -34,6 +34,13 @@ from scripts.v3.temporal_probe import (
 from scripts.v3.temporal_rollout import OFFSETS, WORLDS, N, check_records
 
 
+def native_commands(p, raw):
+    """The frozen readout stacks on dimension 1, so give it a 2-D batch."""
+    require(raw.ndim == 3 and raw.shape[2] == 10, "expected time by episode by DN")
+    distribution = p._distribution(p.readout(raw.flatten(0, 1)))
+    return distribution.mode().unflatten(0, raw.shape[:2])
+
+
 def load_packet(root, world, split, motion, p):
     folder = root / world / split
     m = read(folder / "manifest.json")
@@ -66,7 +73,7 @@ def load_packet(root, world, split, motion, p):
     )
     check_records({k: torch.from_numpy(v) for k, v in data.items()}, ["occlusion"] * N)
     raw = torch.from_numpy(data["dn"])
-    y = p._distribution(p.readout(raw)).mode().numpy()
+    y = native_commands(p, raw).numpy()
     require(np.max(np.abs((y - data["action"])[data["live"]])) <= 2e-5, "different readout")
     return data, note, m["types"]
 

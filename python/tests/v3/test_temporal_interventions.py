@@ -284,3 +284,20 @@ def test_equal_input_differences_are_signed_per_episode():
     assert entry["gap"]["difference"] == pytest.approx(0.1)
     assert entry["outward"]["difference"] == pytest.approx(0.1)
     assert entry["absolute_change"] == pytest.approx([0.05, 2.0])
+
+
+def test_native_three_axis_replay_keeps_frozen_readout_batch_axis():
+    from scripts.v3.temporal_transfer import native_commands
+
+    def readout(x):
+        assert x.ndim == 2
+        return torch.stack((x[:, 0], x[:, 9]), dim=1)
+
+    policy = SimpleNamespace(
+        readout=readout, _distribution=lambda x: SimpleNamespace(mode=lambda: x)
+    )
+    raw = torch.arange(5 * 9 * 10).reshape(5, 9, 10)
+    expected = raw[..., [0, 9]]
+    assert torch.equal(native_commands(policy, raw), expected)
+    with pytest.raises(ValueError):
+        native_commands(policy, raw[..., :7])

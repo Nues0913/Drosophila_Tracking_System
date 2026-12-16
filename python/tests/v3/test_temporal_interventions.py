@@ -301,3 +301,31 @@ def test_native_three_axis_replay_keeps_frozen_readout_batch_axis():
     assert torch.equal(native_commands(policy, raw), expected)
     with pytest.raises(ValueError):
         native_commands(policy, raw[..., :7])
+
+
+def test_all_factorial_swaps_preserve_other_input_blocks():
+    from scripts.v3.temporal_exchange import intervention
+
+    x = torch.arange(20 * 3 * 298).reshape(20, 3, 298)
+    for i in range(8):
+        y = intervention(x, i)
+        assert torch.equal(intervention(y, i), x)
+        assert torch.equal(x[:, :, :288], y[:, :, :288])
+        assert torch.equal(x[:, :, 294:], y[:, :, 294:])
+    assert torch.equal(intervention(x, 1)[10:], x[10:])
+    assert torch.equal(intervention(x, 2)[:10], x[:10])
+    assert torch.equal(intervention(x, 4)[:, :, :292], x[:, :, :292])
+
+
+def test_exchange_effects_separate_an_interaction_from_a_main_effect():
+    from scripts.v3.temporal_exchange import effects, repeated
+
+    coded = np.array([[(-1 if i & b else 1) for i in range(8)] for b in (1, 2, 4)])
+    x = 3 * coded[0] + 4 * coded[1] + 5 * coded[2] + 2 * coded[0] * coded[2]
+    terms = effects(x[None, :])
+    assert [terms[k][0] for k in ("history", "tail", "wind")] == [6, 8, 10]
+    assert terms["history_alone"][0] == 10
+    assert terms["wind_alone"][0] == 14
+    assert repeated(np.array([1.0, 2.0, 3.0]), np.array([1, 1, 4])).tolist() == [1.5, 3.0]
+    with pytest.raises(ValueError):
+        effects(np.ones(7))

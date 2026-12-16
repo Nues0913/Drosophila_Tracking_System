@@ -5,20 +5,22 @@ change the world, feed an actor or define a policy for switching sensors.
 """
 
 import argparse
+import hashlib
 from pathlib import Path
 
 import numpy as np
 import torch
-from flytrack_v3.circuit import changes, fingerprint, frozen_fingerprint
+from flytrack_v3.circuit import changes, fingerprint, frozen_fingerprint, observations
 
 from scripts.v3.circuit_io import write_file, write_new
+from scripts.v3.circuit_world import simulation
 from scripts.v3.odor_timing import START, STOP
 from scripts.v3.step2_report import require
 from scripts.v3.temporal_data import load_a3
 from scripts.v3.temporal_events import is_case
 from scripts.v3.temporal_memory import verify
 from scripts.v3.temporal_probe import REPS, SEED, interval
-from scripts.v3.temporal_rollout import OFFSETS, N
+from scripts.v3.temporal_rollout import OFFSETS, N, masked
 from scripts.v3.temporal_transfer import load_packet, outcomes
 
 LAG = 10
@@ -119,6 +121,39 @@ def replay(p, frames, state):
     return torch.stack(collected, 1).numpy()
 
 
+def rebuild(p, d, motion, stop):
+    """Mechanism packets omit the 288 visual features. Re-render the exact recorded path."""
+    require(0 < stop <= STOP and len(d["seed"]) == N, "invalid reference length")
+    sim = simulation(p.contract, "wind", motion, ["occlusion"] * N, "cpu")
+    require(not sim.fused, "CPU only")
+    obs = sim.reset(None, torch.from_numpy(d["seed"]))
+    state = p.initial_sensory_state(N, "cpu")
+    live = torch.ones(N, dtype=torch.bool)
+    frames = []
+    for i in range(stop):
+        code, state = p.sense(observations(obs, p.contract), state)
+        frames.append(masked(code, live))
+        require(
+            np.array_equal(live.numpy(), d["live"][i])
+            and np.array_equal(frames[-1][:, 288:].numpy(), d["sensor"][i])
+            and np.array_equal(masked(obs["odor"], live).numpy(), d["raw_odor"][i]),
+            f"sensory replay diverged at step {i}",
+        )
+        outcome = sim.step(torch.from_numpy(d["action"][i]))
+        done = outcome.terminated | outcome.truncated
+        applied = outcome.final_privileged["agent_velocity"]
+        require(
+            np.array_equal(masked(applied, live).numpy(), d["applied"][i])
+            and np.array_equal((done & live).numpy(), d["end"][i]),
+            f"physics replay diverged at step {i}",
+        )
+        obs = outcome.obs
+        live = live & ~done
+        if i in (0, 159, 399, stop - 1):
+            print("replay", motion, i + 1, stop, flush=True)
+    return torch.stack(frames)
+
+
 def panel(p, source, motion):
     d, note, _ = load_packet(source, "wind", "mechanism", motion, p)
     events = outcomes(d)
@@ -132,14 +167,12 @@ def panel(p, source, motion):
     confirm = START + np.array([r["first"]["confirm"] for r in rows])
     length = np.array([r["first"]["response"]["n"] for r in rows])
     require((length <= DURATION).all() and (confirm + length <= STOP).all(), "event overflow")
-    path = source / "wind" / "mechanism" / (motion + ".npz")
-    with np.load(path, allow_pickle=False) as stream:
-        frames = torch.from_numpy(stream["code"])
-    require(np.array_equal(frames.numpy()[..., 288:], d["sensor"][:STOP]), "sensor mismatch")
+    frames = rebuild(p, d, motion, int(max(confirm + length)))
+    frame_sha = hashlib.sha256(frames.numpy().tobytes()).hexdigest()
     cuts = confirm - LAG
     base = record_states(p, frames, lanes, cuts)
     times = confirm + np.arange(-LAG, DURATION)[:, None]
-    x = frames[times.clip(max=STOP - 1), lanes]
+    x = frames[times.clip(max=len(frames) - 1), lanes]
     v = np.arange(DURATION) < length[:, None]
     t = times[LAG:].T
     require(d["live"][t, lanes[:, None]][v].all(), "inactive scoring step")
@@ -170,7 +203,7 @@ def panel(p, source, motion):
         success=np.array([r["outcome"] == "success" for r in rows]),
     )
     print("verified", motion, len(rows), errors, flush=True)
-    return packet, dict(source=note["digest"], errors=errors)
+    return packet, dict(source=note["digest"], frames=frame_sha, steps=len(frames), errors=errors)
 
 
 @torch.no_grad()

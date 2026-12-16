@@ -7,6 +7,7 @@ import numpy as np
 import torch
 from flytrack_core.contracts import file_sha256
 from flytrack_v3.circuit import changes, fingerprint, frozen_fingerprint
+from flytrack_v3.lesions import cells
 
 from scripts.v3.circuit_io import read, write_file, write_new
 from scripts.v3.odor_timing import START
@@ -32,6 +33,30 @@ def intervention(x, mask):
     if mask & 4:
         y = mirror(y, "wind")
     return y
+
+
+def attenuation(p, states):
+    """Descriptive localization prompted by near-zero history effects in D3 c4."""
+    stages = (
+        "ORN_DM1",
+        "ORN_VA2",
+        "VA2_adPN",
+        "CB1145",
+        "SAD077",
+        "DNa01",
+        "DNa02",
+        "DNa03",
+        "DNb05",
+        "DNp09",
+    )
+    a, b = states
+    out = {}
+    for name, (x, y) in zip(("cue", "endpoint"), zip(a, b, strict=True), strict=True):
+        difference = (p.core.rates(x) - p.core.rates(y)).abs()
+        for label in stages:
+            ids = cells(p.graph, label)
+            out[name + "_" + label] = difference[:, ids].mean(1).numpy()
+    return out
 
 
 def effects(y):
@@ -135,9 +160,16 @@ def run(wave, source, gate, trial, out):
                 expected = np.column_stack((d["action"][times, lanes], d["dn"][times, lanes]))
                 evidence["native"] = verify(baseline, expected)
             responses = []
+            states = []
             for mask in range(8):
                 segment = intervention(frames, mask)
-                responses.append(integrate(p, segment, v)[1].numpy())
+                early, _ = integrate(p, segment[:10], v)
+                end, act = integrate(p, segment[10:], early)
+                if mask in (0, 1):
+                    states.append((early, end))
+                responses.append(act.numpy())
+            for label, diff in attenuation(p, states).items():
+                row[model + "_" + label] = diff
             evidence[model] = verify(responses[0], baseline)
             evidence[model + "_restored"] = verify(integrate(p, frames, v)[1].numpy(), baseline)
             row[model] = np.stack(responses, 1).astype(float)
@@ -152,6 +184,15 @@ def run(wave, source, gate, trial, out):
     analyses = {}
     for k in actors:
         analyses[k] = summary(full[k], full["sign"], full["side"], full["episode"], full["raw"])
+    # Different cell types have different rate scales. These are within-type
+    # differences, not an information ratio between stages.
+    for k in actors:
+        for label, v in full.items():
+            if label.startswith(k + "_"):
+                analyses[k][label[len(k) + 1 :]] = repeated(v, full["episode"])
+        x = abs(full[k][:, 0, 1] - full[k][:, 1, 1])
+        analyses[k]["absolute_history_alone"] = repeated(x, full["episode"])
+        analyses[k]["history_above_tolerance"] = repeated((x > 2e-5).astype(float), full["episode"])
     analyses["delta"] = {k: analyses["tau"][k] - y for k, y in analyses["a3"].items()}
     out.mkdir(parents=True, exist_ok=False)
     receipt = write_file(out / "responses.npz", lambda f: np.savez_compressed(f, **full))

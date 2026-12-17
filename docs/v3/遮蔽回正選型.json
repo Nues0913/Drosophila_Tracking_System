@@ -1,0 +1,210 @@
+{
+  "audit": "b4f191253460aadc43d96502d0ca9dc259a5074cb63f93a6dbd7c47fea3748f5",
+  "checked": "2026-12-17T03:41:08+00:00",
+  "commit": "7526f17de3228222796b4737aea16a01f71276f2",
+  "created_utc": "2026-12-17T10:50:37+00:00",
+  "cutoff": "2026-12-17T20:00:00+08:00",
+  "decision": "55836eb0c6f5e46326f12b031edeb9d304e5905c099d1e5eb55f6daae7a89169",
+  "judged": "2026-12-17T03:40:32+00:00",
+  "local_review": "95e0156117b75e345c85403c5b85bf5e4f86308b6358b5d4ea2652f73d4db57f",
+  "models": {
+    "barrier": {
+      "archive": "0e854447d546c1986171c3a297a19e9599aedac5fb97b8c9281bf108edb91021",
+      "checkpoint": "222aeb2dc4efb97378db7a976b0e4c250892cbfe1829312f008e9e14e8884204",
+      "fixed": {
+        "collision_reduction": true,
+        "curved": true,
+        "pooled_non_occluded_contacts": true,
+        "pooled_normal": true,
+        "success_gain": false,
+        "wander": true
+      },
+      "model": "089454ef7150724dd37463bc4878d66297865cf99b40bc3a20acedf7edb37554",
+      "relative": {
+        "collision_reduction": true,
+        "curved": true,
+        "pooled_non_occluded_contacts": true,
+        "pooled_normal": true,
+        "success_gain": false,
+        "wander": true
+      },
+      "replicated": false,
+      "retention": {
+        "pooled_contacts": true,
+        "v1compat/noise": true,
+        "v1compat/normal": true,
+        "wind/noise": false,
+        "wind/normal": true
+      },
+      "scores": {
+        "curved": {
+          "collision": 23,
+          "n": 64,
+          "success": 15
+        },
+        "non_occluded": {
+          "collision": 20,
+          "n": 768,
+          "success": 727
+        },
+        "occlusion": {
+          "collision": 39,
+          "n": 128,
+          "success": 26
+        },
+        "pooled_normal": {
+          "collision": 6,
+          "n": 256,
+          "success": 250
+        },
+        "wander": {
+          "collision": 16,
+          "n": 64,
+          "success": 11
+        }
+      },
+      "six": {
+        "collision_reduction": true,
+        "curved": true,
+        "pooled_non_occluded_contacts": true,
+        "pooled_normal": true,
+        "success_gain": false,
+        "wander": true
+      },
+      "vectors": "84e27480c758e9b2816e625acfa7d63d4143bde6b74a88684ad86fd916a75518"
+    },
+    "impulse": {
+      "archive": "0f87690b274fe0c111ed073a5930c746bb3c390c6a61288c983b3670bf5d2b3c",
+      "checkpoint": "af63ed5770af2ec6fd0c109e96f4e605edf7e0905eca5aef4251926b23055386",
+      "fixed": {
+        "collision_reduction": false,
+        "curved": false,
+        "pooled_non_occluded_contacts": true,
+        "pooled_normal": false,
+        "success_gain": false,
+        "wander": true
+      },
+      "model": "ab32564460875f7ce5a6b955c3f05012af5e85557dc533313896046295166282",
+      "relative": {
+        "collision_reduction": false,
+        "curved": false,
+        "pooled_non_occluded_contacts": true,
+        "pooled_normal": false,
+        "success_gain": false,
+        "wander": true
+      },
+      "replicated": false,
+      "retention": {
+        "pooled_contacts": true,
+        "v1compat/noise": false,
+        "v1compat/normal": true,
+        "wind/noise": false,
+        "wind/normal": false
+      },
+      "scores": {
+        "curved": {
+          "collision": 23,
+          "n": 64,
+          "success": 9
+        },
+        "non_occluded": {
+          "collision": 23,
+          "n": 768,
+          "success": 662
+        },
+        "occlusion": {
+          "collision": 43,
+          "n": 128,
+          "success": 19
+        },
+        "pooled_normal": {
+          "collision": 4,
+          "n": 256,
+          "success": 239
+        },
+        "wander": {
+          "collision": 20,
+          "n": 64,
+          "success": 10
+        }
+      },
+      "six": {
+        "collision_reduction": false,
+        "curved": false,
+        "pooled_non_occluded_contacts": true,
+        "pooled_normal": false,
+        "success_gain": false,
+        "wander": true
+      },
+      "vectors": "2065f7f6e93ac6ce965470b157fe402c231369e85f3402933b1a2e2d15d6f28e"
+    },
+    "pathwise": {
+      "archive": "93164366bcc7b34863cc18c90774dfec5aa16356bb0cd9d16ef886d23f9bc4c1",
+      "checkpoint": "0a183f21158e74a6f31eef24300f7ef21114ba4f96fe829e58612099f4dc62ef",
+      "fixed": {
+        "collision_reduction": false,
+        "curved": true,
+        "pooled_non_occluded_contacts": true,
+        "pooled_normal": true,
+        "success_gain": false,
+        "wander": true
+      },
+      "model": "4104cb6a76af49709f4627da491dddd6aa64675ec2d93c103e09fff75b77d90a",
+      "relative": {
+        "collision_reduction": false,
+        "curved": true,
+        "pooled_non_occluded_contacts": true,
+        "pooled_normal": true,
+        "success_gain": false,
+        "wander": true
+      },
+      "replicated": false,
+      "retention": {
+        "pooled_contacts": true,
+        "v1compat/noise": true,
+        "v1compat/normal": true,
+        "wind/noise": false,
+        "wind/normal": true
+      },
+      "scores": {
+        "curved": {
+          "collision": 28,
+          "n": 64,
+          "success": 14
+        },
+        "non_occluded": {
+          "collision": 16,
+          "n": 768,
+          "success": 722
+        },
+        "occlusion": {
+          "collision": 45,
+          "n": 128,
+          "success": 28
+        },
+        "pooled_normal": {
+          "collision": 5,
+          "n": 256,
+          "success": 251
+        },
+        "wander": {
+          "collision": 17,
+          "n": 64,
+          "success": 14
+        }
+      },
+      "six": {
+        "collision_reduction": false,
+        "curved": true,
+        "pooled_non_occluded_contacts": true,
+        "pooled_normal": true,
+        "success_gain": false,
+        "wander": true
+      },
+      "vectors": "291106ed2f8109590d00e1f7b5c0d840755e32dc671e6c99ffb682b6ff890013"
+    }
+  },
+  "selection": "no_qualifying_candidate",
+  "test_offset": 98300,
+  "training": "111ebd920790477b0e8c93e4ed7e23d45f0ed9a8"
+}

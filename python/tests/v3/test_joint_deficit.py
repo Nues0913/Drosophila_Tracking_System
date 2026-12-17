@@ -117,11 +117,14 @@ def test_closed_success_motion_thresholds_and_contact_timing():
     with pytest.raises(ValueError, match="development grid"):
         assess(rows + rows[:1], curves)
     curve = curves["curved"]["exact"]["upper"]
-    for t, wrong in ((1181, 43), (240, 63)):
-        curve[t], old = wrong, curve[t]
+    # The t=759 case passes separate cumulative lower and upper checks
+    # but leaves only 20 slots for 21 unavoidable losses at t=760.
+    for t, end, wrong in ((1181, 1182, 43), (240, 760, 63), (759, 760, 63)):
+        old = curve[t:end]
+        curve[t:end] = [wrong] * (end - t)
         with pytest.raises(ValueError, match="impossible loss timing"):
             assess(rows, curves)
-        curve[t] = old
+        curve[t:end] = old
     collision = next(r for r in rows if r["scenario"] == "occlusion" and r["collision"])
     collision["tracking_1200"] = 0.0
     with pytest.raises(ValueError, match="impossible loss timing"):

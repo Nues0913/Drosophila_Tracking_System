@@ -8,7 +8,7 @@ any other episode. Thus these are necessary counts, not proposed policies.
 import argparse
 import hashlib
 import json
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from pathlib import Path
 
 MOTIONS = ("curved", "wander")
@@ -129,29 +129,30 @@ def assess(rows, curves):
         # If a trace has H hits before termination, miss 241 can occur as
         # early as 241, and no later than H+241 if enough misses occurred.
         # A collision terminates eligibility even if miss 241 never occurs.
-        first, latest = [], []
+        windows = []
         for r in g:
             n = r["steps"]
             hit = round(1200 * r["tracking_1200"])
             stop = n if r["collision"] else 1201
-            first.append(min(stop, 241 if n - hit >= 241 else 1201))
-            latest.append(min(stop, hit + 241))
-        first.sort()
-        latest.sort()
-        require(
-            all(
-                type(n) is int and bisect_right(latest, t) <= 64 - n <= bisect_right(first, t)
-                for t, n in enumerate(arr)
-            ),
-            "impossible loss timing",
-        )
+            earliest = min(stop, 241 if n - hit >= 241 else 1201)
+            windows.append((min(stop, hit + 241), earliest))
         require(
             len(arr) == 1201
+            and all(type(n) is int for n in arr)
             and arr[0] == 64
             and arr[-1] == last
             and sorted(arr, reverse=True) == arr,
             "wrong survival curve",
         )
+        # Give the earliest deadline the first still feasible slot. If a
+        # later deadline had that slot, the two assignments can be swapped.
+        # Survivors get a sentinel strictly beyond the final observation.
+        exits = [t for t in range(1, 1201) for _ in range(arr[t - 1] - arr[t])]
+        exits.extend([1201] * last)
+        for latest, earliest in sorted(windows):
+            j = bisect_left(exits, earliest)
+            require(j < len(exits) and exits[j] <= latest, "impossible loss timing")
+            exits.pop(j)
     cost = []
     for t in range(1201):
         possible = [u[t] for u in upper]

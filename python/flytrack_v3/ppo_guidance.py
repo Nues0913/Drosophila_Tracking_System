@@ -140,6 +140,7 @@ def guided_update(
     tags,
     brake=None,
     bias_trial=None,
+    recovery=None,
     actor_on,
     kick_lambda,
     micro_batch,
@@ -157,6 +158,8 @@ def guided_update(
     The nonlinear mean and difference terms must see the whole minibatch at once.
     Warmup and the unmodified A-3 comparison continue to use V2's original update.
     """
+    if recovery is not None and (objective != "conflict" or bias_trial is not None):
+        raise ValueError("pursuit loss requires the unchanged conflict supervisor")
     if (objective in ppo_bias3.ARMS) != (bias_trial is not None):
         raise ValueError("missing or unexpected bias treatment")
     if bias_trial is not None:
@@ -321,6 +324,10 @@ def guided_update(
                     extra_sum += bonus.detach()
             if bias_trial is not None:
                 bonus = bias_trial.loss(mode[..., 0], rows)
+            if recovery is not None:
+                # Inputs to this term are fixed before backpropagation. The
+                # policy has already acted using only its recurrent state and code.
+                bonus = recovery.loss(mode, tl, rows)
             terms.update(speed_loss=speed.detach(), turn_loss=turn.detach())
             exact = speed_coef * speed + turn_coef * turn
             (loss + exact + bonus).backward()
@@ -349,6 +356,8 @@ def guided_update(
         if second:
             metrics.update(diagnostics)
         return metrics
+    if recovery is not None:
+        metrics.update(recovery.metrics())
     if adaptive or second:
         metrics.update(diagnostics)
         return metrics

@@ -25,7 +25,7 @@ from flytrack_v2.train.ppo import (
     ppo_update,
     steps_teacher,
 )
-from flytrack_v3 import ppo_bias3, ppo_guidance, ppo_wave, ppo_wave2
+from flytrack_v3 import ppo_barrier, ppo_bias3, ppo_guidance, ppo_recovery, ppo_wave, ppo_wave2
 from flytrack_v3.circuit import (
     FROZEN_VERSION,
     PLASTIC,
@@ -222,7 +222,10 @@ def check_history(history, cfg, step):
         raise ValueError("noncanonical wave PPO settings")
     second = cfg.get("wave2", {}).get("arm")
     final = cfg.get("bias3", {}).get("arm")
-    if "bias3" in cfg:
+    if second in ppo_recovery.ARMS:
+        if cfg != ppo_recovery.configure(parameters(256, 306), second):
+            raise ValueError("noncanonical pursuit protocol")
+    elif "bias3" in cfg:
         if cfg != ppo_bias3.configure(parameters(256, 306), final):
             raise ValueError("noncanonical final bias configuration")
     elif "wave2" in cfg and cfg != ppo_wave2.configure(parameters(256, 306), second):
@@ -268,9 +271,9 @@ def check_history(history, cfg, step):
             raise ValueError("inconsistent training reward accounting")
         plan = ppo_wave.plan(cfg, u)
         ppo_wave.validate_metrics(row, wave, plan.actor_on)
-        ppo_wave2.validate_metrics(
-            row, "conflict" if final == "combine" else second, plan.actor_on, cfg
-        )
+        guided = final == "combine" or second in ppo_recovery.ARMS
+        ppo_wave2.validate_metrics(row, "conflict" if guided else second, plan.actor_on, cfg)
+        ppo_recovery.check_metrics(row, second, plan.actor_on, cfg)
         ppo_bias3.validate_metrics(row, final, plan.actor_on, cfg)
         elapsed_steps = ppo_wave.units(cfg, u + 1) * 32 if wave else (u + 1) * cfg["rollout_steps"]
         ppo_guidance.check_metrics(row, treatment, plan, cfg)
@@ -311,6 +314,7 @@ def verify_checkpoint(saved, record, identity):
             ppo_wave.ALGORITHM,
             ppo_wave2.ALGORITHM,
             ppo_bias3.ALGORITHM,
+            ppo_recovery.ALGORITHM,
         )
         or identity["study"] != (STUDY if speed else "circuit-development")
         or set(saved["weights"]) != names
@@ -326,7 +330,12 @@ def verify_checkpoint(saved, record, identity):
     final = "bias3" in cfg
     if final != (identity["algorithm"] == ppo_bias3.ALGORITHM):
         raise ValueError("final bias identity mismatch")
-    if second != (identity["algorithm"] in (ppo_wave2.ALGORITHM, ppo_bias3.ALGORITHM)):
+    recovery = cfg.get("wave2", {}).get("arm") in ppo_recovery.ARMS
+    if recovery != (identity["algorithm"] == ppo_recovery.ALGORITHM):
+        raise ValueError("pursuit trial identity mismatch")
+    if second != (
+        identity["algorithm"] in (ppo_wave2.ALGORITHM, ppo_bias3.ALGORITHM, ppo_recovery.ALGORITHM)
+    ):
         raise ValueError("Wave 2 identity mismatch")
     if second:
         if (
@@ -555,6 +564,10 @@ def _learn(
         rollout, collected, ratio = collect_applied(
             collector, cfg["rollout_steps"], kickstart=steps_teacher(plan)
         )
+    elif cfg.get("wave2", {}).get("arm") == "barrier":
+        rollout, collected = ppo_barrier.collect(
+            collector, cfg["rollout_steps"], kickstart=steps_teacher(plan)
+        )
     elif arm == "heading":
         rollout, collected = ppo_wave.collect_heading(
             collector, cfg["rollout_steps"], kickstart=steps_teacher(plan)
@@ -587,6 +600,13 @@ def _learn(
         extra = dict(objective=arm or second or cfg["step2"]["arm"], tags=collector.tags)
         if second == "brake":
             extra["brake"] = (weights, valid)
+    if second in ppo_recovery.ARMS and plan.actor_on:
+        update = ppo_guidance.guided_update
+        extra = dict(objective="conflict", tags=collector.tags)
+        if second in ppo_recovery.COEFFICIENT:
+            extra["recovery"] = ppo_recovery.Auxiliary(
+                second, rollout, collector.tags, collector.walls
+            )
     trial = getattr(collector, "bias_trial", None)
     if ("bias3" in cfg) != (trial is not None):
         raise ValueError("wrong collector for grouped clipping")
@@ -630,6 +650,14 @@ def _learn(
         row["checkpoint_kl_samples"] = rollout.logp.numel()
     if not all(math.isfinite(x) for x in row.values()):
         raise ValueError("nonfinite PPO update")
+    if second in ppo_recovery.ARMS:
+        print(
+            "PURSUIT_TIME",
+            u + 1,
+            int(plan.actor_on),
+            round(time.monotonic() - start_clock, 6),
+            flush=True,
+        )
     if trial is not None:
         print(
             "BIAS3_TIME",
@@ -661,11 +689,12 @@ def configure_reward(cfg, args):
     wave = getattr(args, "wave1", None)
     second = getattr(args, "wave2", None)
     final = getattr(args, "bias3", None)
-    if sum(k is not None for k in (wave, second, final)) > 1:
+    recovery = getattr(args, "recovery", None)
+    if sum(k is not None for k in (wave, second, final, recovery)) > 1:
         raise ValueError("mixed waves")
     if (getattr(args, "bias3_reference", None) is not None) != (final in ("protect", "combine")):
         raise ValueError("wrong frozen A-3 reference argument")
-    if wave is not None or second is not None or final is not None:
+    if any(k is not None for k in (wave, second, final, recovery)):
         if (
             args.parent != "VO2"
             or args.seed != 1
@@ -685,6 +714,8 @@ def configure_reward(cfg, args):
             or (args.chemical_factor, args.tau_factor, args.max_delta) != (1, 1, 0.25)
         ):
             raise ValueError("Wave 1 requires a single registered A-3 comparison")
+        if recovery is not None:
+            return ppo_recovery.configure(cfg, recovery)
         if final is not None:
             return ppo_bias3.configure(cfg, final)
         if second is not None:
@@ -782,6 +813,7 @@ def run(args):
         or getattr(args, "wave1", None) is not None
         or getattr(args, "wave2", None) is not None
         or getattr(args, "bias3", None) is not None
+        or getattr(args, "recovery", None) is not None
         or getattr(args, "bias3_reference", None) is not None
     ):
         raise ValueError("exploration and guidance studies require the original VO2 graph")
@@ -923,6 +955,8 @@ def run(args):
         study="circuit-development",
         algorithm=ppo_wave.ALGORITHM
         if "wave1" in cfg
+        else ppo_recovery.ALGORITHM
+        if second in ppo_recovery.ARMS
         else ppo_bias3.ALGORITHM
         if "bias3" in cfg
         else ppo_wave2.ALGORITHM
@@ -953,6 +987,8 @@ def run(args):
     if retention is not None:
         verify_qualification(identity)
     collector = PPOCollector(p, teacher, cfg, seed, device)
+    if second in ppo_recovery.ARMS:
+        ppo_recovery.check_worlds(collector)
     if "bias3" in cfg:
         frozen = None
         if cfg["bias3"]["guard"] is not None:
@@ -1134,6 +1170,7 @@ def arguments(argv=None):
     parser.add_argument("--collections", type=Path, nargs=8)
     parser.add_argument("--seed", type=int, choices=range(1, 6), default=1)
     parser.add_argument("--resume", type=Path)
+    parser.add_argument("--recovery", choices=ppo_recovery.ARMS)
     parser.add_argument("--bias3", choices=ppo_bias3.ARMS)
     parser.add_argument("--bias3-reference", type=Path)
     parser.add_argument("--wave2", choices=ppo_wave2.ARMS, help="Seed 1 only, D3, u20 then resume.")

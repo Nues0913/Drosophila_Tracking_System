@@ -138,3 +138,40 @@ def test_checkpoint_boundary_replays_every_probe():
         other.tell(m.copy(), r.copy())
         s.tell(m, r)
     assert s.decisions == other.decisions
+
+
+def test_receipt_and_embedded_hashes_both_required(tmp_path):
+    import hashlib
+    import json
+    import zipfile
+
+    from scripts.v3.direct_report import extract
+
+    packets = tmp_path / "raw"
+    receipts = tmp_path / "receipts/raw"
+    receipts.mkdir(parents=True)
+    packets.mkdir()
+    contents = {"vectors.pt": b"vectors", "checkpoint.pt": b"checkpoint", "model_card.json": b"{}"}
+    manifest = {k: hashlib.sha256(v).hexdigest() for k, v in contents.items()}
+    path = packets / "direct-20.zip"
+    for suffix in ("", "broken"):
+        out = tmp_path / ("out" + suffix)
+        out.mkdir()
+        with zipfile.ZipFile(path, "w") as z:
+            for k, v in contents.items():
+                z.writestr(k, v)
+            z.writestr(
+                "HASHES.sha256", "".join(f"{v}  {k}\n" for k, v in manifest.items()) + suffix
+            )
+        sha = hashlib.sha256(path.read_bytes()).hexdigest()
+        (receipts / (path.name + ".json")).write_text(
+            json.dumps(
+                dict(sha256=sha, remote_sha256=sha, bytes=path.stat().st_size, inner=manifest)
+            )
+        )
+        if suffix:
+            with pytest.raises(ValueError):
+                extract(tmp_path, 20, out)
+        else:
+            extract(tmp_path, 20, out)
+            assert {p.name: p.read_bytes() for p in out.iterdir()} == contents

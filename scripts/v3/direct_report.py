@@ -37,7 +37,15 @@ def extract(root, step, path):
     packet, receipt = verify_receipt(root, "direct-" + str(step))
     with zipfile.ZipFile(packet) as z:
         names = {"model_card.json", "vectors.pt", "checkpoint.pt"}
-        require(len(z.namelist()) == 3 and set(z.namelist()) == names, "bad candidate packet")
+        require(
+            len(z.namelist()) == 4 and set(z.namelist()) == names | {"HASHES.sha256"},
+            "bad candidate packet",
+        )
+        lines = z.read("HASHES.sha256").decode().splitlines()
+        require(
+            len(lines) == 3 and set(lines) == {receipt["inner"][k] + "  " + k for k in names},
+            "unbound member digest",
+        )
         for name in names:
             with (path / name).open("xb") as f:
                 f.write(sealed_read(z, receipt, name))

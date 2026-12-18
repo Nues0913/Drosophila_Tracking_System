@@ -22,6 +22,7 @@ from flytrack_v3.circuit import (
     frozen_fingerprint,
     observations,
 )
+from flytrack_v3.control_modalities import mask_observations, restrictions, validate_mask
 from flytrack_v3.deterministic import disable_tf32
 from flytrack_v3.diagnostics import kinematics
 from flytrack_v3.world import WORLD_VERSION
@@ -99,6 +100,7 @@ def collect(circuit, out, world, counts, offset, demo, chunk, revision, *, steps
         if not t % chunk:
             starts.append(voltage)
         # This is the exact frozen sensor encoder and deployed central pathway.
+        obs = mask_observations(obs, policy.variant)
         state_before = sensory
         code, sensory = policy.sense(observations(obs, circuit.contract), state_before)
         step = policy.forward_code(code, voltage)
@@ -116,6 +118,7 @@ def collect(circuit, out, world, counts, offset, demo, chunk, revision, *, steps
             k: torch.where(hidden[:, None], shown[k], v) if k in {"wind", "odor"} else v
             for k, v in obs.items()
         }
+        shown = mask_observations(shown, policy.variant)
         alt_label, _ = teacher.act(
             truth, shown, truth["agent_velocity"], past, limit_acceleration=False
         )
@@ -157,12 +160,14 @@ def collect(circuit, out, world, counts, offset, demo, chunk, revision, *, steps
     if not valid.any() or any(not x.isfinite().all() for x in data.values()):
         raise ValueError("invalid training trace")
     elapsed = time.monotonic() - started
+    validate_mask(data, policy.variant)
     digest = save_state(p / "data.pt", data)
     meta = dict(
         world_version=WORLD_VERSION,
         frozen_version=FROZEN_VERSION,
         split="collect",
         variant=policy.variant,
+        **restrictions(policy.variant),
         seed=seed,
         world=world,
         chunk=chunk,
@@ -245,6 +250,7 @@ def training_set(circuit, folders, device):
             or m["parent"] != circuit.parent_digest
             or m["frozen"] != frozen
             or m["variant"] != policy.variant
+            or m.get("modality_control") != restrictions(policy.variant).get("modality_control")
             or m["seed"] != policy.config.init_seed
             or m["world"] not in cfg["worlds"]
             or seen & keys
@@ -271,6 +277,7 @@ def training_set(circuit, folders, device):
         ):
             raise ValueError("invalid training tensor")
         validate_pairs(sample, m)
+        validate_mask(sample, policy.variant)
         episode_live = live.view(-1, n, m["chunk"]).transpose(0, 1).reshape(n, -1)
         if episode_live.sum(1).tolist() != m.get("episode_lengths"):
             raise ValueError("first-episode lengths do not match the stored mask")

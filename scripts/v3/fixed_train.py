@@ -19,6 +19,7 @@ import torch
 import yaml
 from flytrack_core.contracts import file_sha256
 from flytrack_v3.circuit import STRUCTURAL, load_circuit
+from flytrack_v3.control_modalities import MODALITIES
 from flytrack_v3.deterministic import disable_tf32
 
 from scripts.v3 import circuit_dev, circuit_ppo
@@ -110,7 +111,7 @@ class Trial:
     def __post_init__(self):
         registration()
         if (
-            self.parent not in ("VO2", *STRUCTURAL)
+            self.parent not in ("VO2", *STRUCTURAL, *MODALITIES)
             or type(self.seed) is not int
             or self.seed not in range(1, 6)
             or (self.parent == "VO2" and self.seed == 1)
@@ -304,7 +305,12 @@ class Trial:
                         "--expect-recipe",
                         "conflict",
                         *(
-                            ["--anchor", "structural-parent", "--match-main", self.main]
+                            [
+                                "--anchor",
+                                circuit_ppo.pair_anchor(self.parent),
+                                "--match-main",
+                                self.main,
+                            ]
                             if self.main
                             else ["--anchor", "vo2", "--wave2", "conflict"]
                         ),

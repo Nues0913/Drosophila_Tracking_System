@@ -14,6 +14,7 @@ from pathlib import Path
 from flytrack_core.contracts import file_sha256
 from flytrack_v3.chemistry import DETECT, WINDOW
 from flytrack_v3.circuit import FROZEN_VERSION, STRUCTURAL, load_circuit
+from flytrack_v3.control_modalities import MODALITIES, restrictions
 from flytrack_v3.plasticity import Fit
 from flytrack_v3.world import WORLD_VERSION
 
@@ -67,6 +68,7 @@ def _check_schedule(cards, collections, *, seed, variant, parent, frozen, initia
     common = dict(
         protocol=file_sha256(DEV),
         variant=variant,
+        **restrictions(variant),
         parent=parent,
         seed=seed,
         frozen=frozen,
@@ -308,9 +310,10 @@ def qualification(circuit, card, baseline, candidate):
     neutral = card["audit"]["neutral"]
     probe = card["replay"]
     if (
-        parent not in ("VO2", *STRUCTURAL)
+        parent not in ("VO2", *STRUCTURAL, *MODALITIES)
         or circuit.structural_control != (parent in STRUCTURAL)
         or identity["variant"] != parent
+        or identity.get("modality_control") != restrictions(parent).get("modality_control")
         or identity.get("algorithm")
         or first["variant"] != parent
         or first["parent_variant"] != parent
@@ -362,7 +365,7 @@ if __name__ == "__main__":
     for name in ("models", "vectors", "out"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--seed", type=int, choices=range(1, 6), default=1)
-    parser.add_argument("--parent", choices=("VO2", *STRUCTURAL), default="VO2")
+    parser.add_argument("--parent", choices=("VO2", *STRUCTURAL, *MODALITIES), default="VO2")
     parser.add_argument(
         "--prior-rounds", type=Path, nargs=3, required=True, help="first three Stage 1 endpoints"
     )

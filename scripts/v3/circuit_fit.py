@@ -18,6 +18,7 @@ from flytrack_v3.circuit import (
     frozen_fingerprint,
     install,
 )
+from flytrack_v3.control_modalities import restrictions
 from flytrack_v3.deterministic import disable_tf32
 from flytrack_v3.ordered import OrderedInference
 from flytrack_v3.plasticity import Plasticity
@@ -325,6 +326,7 @@ def fit(
         protocol=file_sha256(DEV),
         revision=revision,
         variant=policy.variant,
+        **restrictions(policy.variant),
         seed=policy.config.init_seed,
         parent=circuit.parent_digest,
         warm_start=source["vectors"] if source else None,

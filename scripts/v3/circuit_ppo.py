@@ -36,6 +36,7 @@ from flytrack_v3.circuit import (
     frozen_fingerprint,
     load_circuit,
 )
+from flytrack_v3.control_modalities import MODALITIES, restrictions
 from flytrack_v3.deterministic import disable_tf32
 from flytrack_v3.exploration import exploration_spec, training_distribution
 from flytrack_v3.ordered import OrderedInference
@@ -142,13 +143,21 @@ def separate(p, teacher, critic, optimizer, *, speed_study=False, bias_study=Fal
         raise ValueError("actor, critic and teacher must be independent")
 
 
+def pair_anchor(variant):
+    if variant in MODALITIES:
+        return "modality-parent"
+    if variant in STRUCTURAL:
+        return "structural-parent"
+    return "vo2"
+
+
 def anchor_identity(mode, variant, parent, student):
     """Bind KL to the requested immutable policy, separate from the PPO warm start."""
     if mode == "stage1" and variant in PRIMARY:
         return dict(mode=mode, dynamics=student)
     if mode == "vo2" and variant == "VO2" and parent != student:
         return dict(mode=mode, dynamics=parent)
-    if mode == "structural-parent" and variant in STRUCTURAL and parent != student:
+    if variant in MODALITIES + STRUCTURAL and mode == pair_anchor(variant) and parent != student:
         return dict(mode=mode, variant=variant, dynamics=parent)
     raise ValueError("expected the matching original graph or Stage 1")
 
@@ -332,17 +341,23 @@ def _verify_pair_identity(identity):
     """Only A-3 and conflict can use the five-seed matching path, after qualification."""
     cfg = identity["config"]
     parent, seed = identity["variant"], identity["seed"]
-    if parent not in ("VO2", *STRUCTURAL) or type(seed) is not int or seed not in range(1, 6):
+    if (
+        parent not in ("VO2", *STRUCTURAL, *MODALITIES)
+        or type(seed) is not int
+        or seed not in range(1, 6)
+    ):
         raise ValueError("unqualified paired PPO parent or seed")
-    structural = parent in STRUCTURAL
+    control = parent in STRUCTURAL + MODALITIES
     expected_seed = 1_240_000_000 + seed * 100_000
     students = identity["retention"]["training"]["students"]
     original = students[0]["identity"]["original"]
-    anchor = anchor_identity(
-        "structural-parent" if structural else "vo2", parent, original, identity["original"]
-    )
+    anchor = anchor_identity(pair_anchor(parent), parent, original, identity["original"])
     base = parameters(256, 306)
     conflict = "wave2" in cfg
+    if parent in MODALITIES and not conflict:
+        raise ValueError("only fixed conflict can train a matched modality")
+    if identity.get("modality_control") != restrictions(parent).get("modality_control"):
+        raise ValueError("missing or inconsistent modality assignment")
     if conflict and parent == "VO2" and seed == 1:
         if (
             students[-1]["checkpoint"] != ppo_wave.START
@@ -371,10 +386,10 @@ def _verify_pair_identity(identity):
             )
         )
         or identity["recipe_sha256"] != [file_sha256(CONFIG), file_sha256(RECIPE)]
-        or structural != ("matched_main" in identity)
+        or control != ("matched_main" in identity)
     ):
         raise ValueError("invalid paired PPO recipe, parent, seed or budget")
-    if structural:
+    if control:
         link = identity["matched_main"]
         if (
             not isinstance(link, dict)
@@ -463,8 +478,15 @@ def verify_checkpoint(saved, record, identity):
         )
     ):
         raise ValueError("unregistered Wave 1 provenance")
-    if identity["variant"] in ("VO2", *STRUCTURAL):
+    if identity["variant"] in ("VO2", *STRUCTURAL, *MODALITIES):
         verify_qualification(identity)
+    if identity["variant"] in MODALITIES:
+        if cfg.get("wave2", {}).get("arm") != "conflict":
+            raise ValueError("unregistered modality control")
+        if identity["variant"] == "V2" and any(
+            row.get("w2_selected", 0) for row in saved["history"]
+        ):
+            raise ValueError("chemical turn guidance on a vision-only actor")
     if _per_parent(cfg) or cfg.get("wave2", {}).get("arm") == "conflict" or _is_a3(cfg):
         _verify_pair_identity(identity)
     if (
@@ -853,7 +875,7 @@ def configure_reward(cfg, args):
 
 
 def structural_recipe(cfg, args, main):
-    """Copy just the training recipe, never VO2 weights, into the structural run."""
+    """Copy just the training recipe, never VO2 weights, into the control run."""
     from scripts.v3.circuit_export import check_training_endpoint
 
     check_training_endpoint(main)
@@ -872,10 +894,14 @@ def structural_recipe(cfg, args, main):
         if "applied_ratio" in main_cfg:
             matched["applied_ratio"] = applied_spec()
     if (
-        args.parent not in STRUCTURAL
+        args.parent not in STRUCTURAL + MODALITIES
+        or (
+            args.parent in MODALITIES
+            and (not conflict or getattr(args, "expect_recipe", None) != "conflict")
+        )
         or type(args.seed) is not int
         or args.seed not in range(1, 6)
-        or args.anchor != "structural-parent"
+        or args.anchor != pair_anchor(args.parent)
         or args.speed_control is not None
         or (args.approach_cost and "approach_cost" not in matched)
         or (getattr(args, "applied_ratio", False) and "applied_ratio" not in matched)
@@ -910,15 +936,21 @@ def structural_recipe(cfg, args, main):
 
 def run(args):
     disable_tf32()
-    structural = args.parent in STRUCTURAL
-    if structural != (args.anchor == "structural-parent") or structural != bool(args.match_main):
-        raise ValueError("RW2/ER2 require both --anchor structural-parent and --match-main")
+    control = args.parent in STRUCTURAL + MODALITIES
+    if (
+        control != bool(args.match_main)
+        or (control and args.anchor != pair_anchor(args.parent))
+        or (not control and args.anchor in ("modality-parent", "structural-parent"))
+    ):
+        raise ValueError(
+            "structural and modality controls require the matching parent anchor and --match-main"
+        )
     torch.set_num_threads(1)
     if not 0 <= args.offset < 100_000 or args.every < 1:
         raise ValueError("invalid development offset or checkpoint cadence")
     cfg = parameters(args.envs, args.updates, args.epochs, args.minibatches, args.lr)
     paired = None
-    if structural and (
+    if control and (
         getattr(args, "small_exploration", False)
         or getattr(args, "stronger_speed_guidance", False)
         or getattr(args, "step2", None) is not None
@@ -929,7 +961,7 @@ def run(args):
         or getattr(args, "bias3_reference", None) is not None
     ):
         raise ValueError("exploration and guidance studies require the original VO2 graph")
-    if structural:
+    if control:
         primary = load_circuit(args.models, REGISTRY, "VO2", args.seed, "cpu")
         main = restore_vectors(primary, args.match_main)
         cfg = structural_recipe(cfg, args, main)
@@ -1019,9 +1051,9 @@ def run(args):
     ):
         raise ValueError("require a signed, long-sequence Stage 1 actor")
     retention = None
-    if args.parent == "VO2" or structural:
+    if args.parent == "VO2" or control:
         if not args.baseline or not args.candidate:
-            raise ValueError("VO2 and structural PPO require paired Stage 1 development archives")
+            raise ValueError("VO2 and paired PPO require paired Stage 1 development archives")
         if not args.prior_rounds or not args.collections:
             raise ValueError("Stage 1 requires three prior rounds and eight collections")
         evidence = qualified_start(
@@ -1096,6 +1128,7 @@ def run(args):
         torch=str(torch.__version__),
         critic_features=CRITIC_FEATURES,
     )
+    identity.update(restrictions(p.variant))
     if paired:
         identity["matched_main"] = paired
     if retention is not None:
@@ -1307,7 +1340,7 @@ def arguments(argv=None):
     parser.add_argument(
         "--match-main",
         type=Path,
-        help="With --anchor structural-parent, inherit the same-seed VO2 recipe.",
+        help="With a control anchor, inherit the same-seed VO2 recipe.",
     )
     parser.add_argument(
         "--step2",
@@ -1344,7 +1377,9 @@ def arguments(argv=None):
     parser.add_argument("--revision", required=True)
     parser.add_argument("--parent", choices=PRIMARY + STRUCTURAL, default="VO2")
     parser.add_argument(
-        "--anchor", choices=("stage1", "vo2", "structural-parent"), default="stage1"
+        "--anchor",
+        choices=("stage1", "vo2", "structural-parent", "modality-parent"),
+        default="stage1",
     )
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cuda")
     for name, val in (
@@ -1365,7 +1400,9 @@ def arguments(argv=None):
     ):
         parser.add_argument("--" + name, type=float, default=val)
     args = parser.parse_args(argv)
-    if args.parent in ("VO2", *STRUCTURAL) and not (args.prior_rounds and args.collections):
+    if args.parent in ("VO2", *STRUCTURAL, *MODALITIES) and not (
+        args.prior_rounds and args.collections
+    ):
         parser.error("provide --prior-rounds and --collections for the Stage 1 gate")
     return args
 

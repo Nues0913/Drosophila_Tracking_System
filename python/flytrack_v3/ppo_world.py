@@ -15,6 +15,7 @@ from flytrack_v2.world.teacher import OcclusionTeacher, PrivilegedTeacher
 from flytrack_v2.world.wind import WindConfig
 
 from . import ppo_wave2
+from .control_modalities import mask_observations
 from .world import WORLD_VERSION, V3World
 
 
@@ -38,6 +39,10 @@ class PPOCollector(ParentCollector):
     """The frozen parent constructor hardcodes V1CompatWorld. Only initialise
     PPO's state here, keeping its four-instance ordering, seeds and reset schedule.
     """
+
+    def _observations(self, parts):
+        obs = super()._observations(parts)
+        return mask_observations(obs, getattr(self.policy, "variant", None))
 
     def __init__(self, policy, teacher, config, seed, device):
         self.policy, self.device = policy, device

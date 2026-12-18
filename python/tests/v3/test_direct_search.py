@@ -175,3 +175,40 @@ def test_receipt_and_embedded_hashes_both_required(tmp_path):
         else:
             extract(tmp_path, 20, out)
             assert {p.name: p.read_bytes() for p in out.iterdir()} == contents
+
+
+def test_duplicate_check_checks_sign_and_drops_dead_rows():
+    from scripts.v3.direct_rollout import verify_replicas
+
+    x = torch.ones(4, 2)
+    x[3] = 0
+    active = torch.tensor([True, False])
+    verify_replicas(x, 2, 2, active, "visible", 1)
+    with pytest.raises(ValueError, match="t=4"):
+        verify_replicas(x, 2, 2, ~active, "visible", 4)
+    x[0] = 0.0
+    x[2] = -0.0
+    with pytest.raises(ValueError):
+        verify_replicas(x, 2, 2, active, "signed zeros", 1)
+
+
+def test_locked_pool_is_a_cache_only(monkeypatch):
+    from flytrack_v3 import deterministic
+
+    from scripts.v3.direct_rollout import LockedSums
+
+    matrix = torch.sparse_coo_tensor(torch.tensor([[0, 0], [0, 1]]), [0.3, 0.7], (1, 2)).coalesce()
+    unchanged = matrix.values().clone()
+    mode = LockedSums(matrix)
+    seen = []
+
+    def cached(a, b):
+        seen.append(a is mode.cache)
+        return a.to_dense() @ b
+
+    monkeypatch.setattr(deterministic, "multiply", cached)
+    with torch.no_grad(), mode:
+        result = torch.sparse.mm(matrix, torch.ones(2, 4))
+    torch.testing.assert_close(result, torch.ones(1, 4))
+    assert mode.pool_calls == mode.calls == 1 and seen == [True]
+    assert matrix.layout == torch.sparse_coo and torch.equal(matrix.values(), unchanged)

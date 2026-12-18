@@ -1,0 +1,60 @@
+{
+  "advance": [
+    "paired",
+    "marginal",
+    "held"
+  ],
+  "blocks": [
+    0,
+    1,
+    2,
+    3
+  ],
+  "digest_of_previous_selection": "",
+  "graph": "v2_cx_lat",
+  "independent_check": "1d391d5914fc1d5999c43d70c77a41d740b7181e598e54436bea14c8acae77d0",
+  "next": {
+    "conflict": "07c6603e75cf08e64a7d7a8a076fc723baeec19dfe19e1dda63fd42cf23047c6",
+    "held": "9e0d7183691a23c6ff49ea9e8900310a2e6af3a333dc76b7b7cc66a428419ab2",
+    "marginal": "476a1bf673dd535a4faac2154defadde52330415a044f04c9925e3dfb0fb4663",
+    "paired": "cebc084070f5c5379a08df5cce3949b3a0eea3444e4ab4bf0baf95676de10c5d"
+  },
+  "next_blocks": [
+    4,
+    5,
+    6,
+    7
+  ],
+  "order": [
+    "paired",
+    "marginal",
+    "held",
+    "kernel",
+    "vector",
+    "plane",
+    "silent",
+    "align",
+    "iso",
+    "contrast"
+  ],
+  "plan": "fee2cdcc464c3519e3d1df45e64c9190547a58167e399e0975b1e866881689a4",
+  "revision": "204f5d3ebd87c1fe751f3b151d52e3a8dc974c25",
+  "run": "v3-equilibrium-20261218-1248-204f5d3",
+  "seed": 1,
+  "statistics": "fe5210553762bceb1fc31cbcc17dbefdfd7bf71bd2ff28790930e1465292daa3",
+  "step": "screen",
+  "use": "training-only",
+  "weights": {
+    "align": "0227140367605fa4cd229243dd7902a614e6b76b8718faa95c73b9a18cb09808",
+    "conflict": "07c6603e75cf08e64a7d7a8a076fc723baeec19dfe19e1dda63fd42cf23047c6",
+    "contrast": "5613e5193f9033333b39662e925eea8b7f198b70cb553cb0fd615005bd9426e8",
+    "held": "9e0d7183691a23c6ff49ea9e8900310a2e6af3a333dc76b7b7cc66a428419ab2",
+    "iso": "87e02e96b7f0355c05c88de83a3cbe98edaa59f82b6990bc41f16035667ef74c",
+    "kernel": "586947f51b0d75af4e9df0faac260d821dfd4f2754c66728a5650c4da234fcf4",
+    "marginal": "476a1bf673dd535a4faac2154defadde52330415a044f04c9925e3dfb0fb4663",
+    "paired": "cebc084070f5c5379a08df5cce3949b3a0eea3444e4ab4bf0baf95676de10c5d",
+    "plane": "2f98fb451c9db57d16b784ce69b4e4822ee282489746c78420e6fbfd49a4a28e",
+    "silent": "3eb8827a3551e70a6d21007a2b6fa389dd5e62bc781b43d8d8a9bc847efa61eb",
+    "vector": "1cb4b6a1b937e0ccefe2d219c781cf5f4ec16cf8b09eedb46d5c02dbe3d0b67e"
+  }
+}

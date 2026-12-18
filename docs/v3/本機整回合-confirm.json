@@ -1,0 +1,50 @@
+{
+  "advance": [
+    "marginal"
+  ],
+  "blocks": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7
+  ],
+  "digest_of_previous_selection": "3d724f780422374df45f442e93d27e317dee94d18e8e7c7e89d3e2256a374c85",
+  "graph": "v2_cx_lat",
+  "independent_check": "d44a931cf5fd7f45c5c8a50e37783162bee8e1b2e134c4145052f82c134336b6",
+  "next": {
+    "conflict": "07c6603e75cf08e64a7d7a8a076fc723baeec19dfe19e1dda63fd42cf23047c6",
+    "marginal": "476a1bf673dd535a4faac2154defadde52330415a044f04c9925e3dfb0fb4663"
+  },
+  "next_blocks": [
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+  ],
+  "order": [
+    "marginal",
+    "paired",
+    "held"
+  ],
+  "plan": "fee2cdcc464c3519e3d1df45e64c9190547a58167e399e0975b1e866881689a4",
+  "revision": "204f5d3ebd87c1fe751f3b151d52e3a8dc974c25",
+  "run": "v3-equilibrium-20261218-1248-204f5d3",
+  "seed": 1,
+  "statistics": "c95cb7449b37a8060812997b034f44846bc9af7395b0e680658721f0180c5559",
+  "step": "confirm",
+  "use": "training-only",
+  "weights": {
+    "conflict": "07c6603e75cf08e64a7d7a8a076fc723baeec19dfe19e1dda63fd42cf23047c6",
+    "held": "9e0d7183691a23c6ff49ea9e8900310a2e6af3a333dc76b7b7cc66a428419ab2",
+    "marginal": "476a1bf673dd535a4faac2154defadde52330415a044f04c9925e3dfb0fb4663",
+    "paired": "cebc084070f5c5379a08df5cce3949b3a0eea3444e4ab4bf0baf95676de10c5d"
+  }
+}

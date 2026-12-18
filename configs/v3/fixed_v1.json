@@ -1,0 +1,37 @@
+{
+  "0": {
+    "frontend.npz": "47cccf33ad8a5ba708d557e500cf48b7f3946be1b0f9f6eecffec6349955ec69",
+    "graph.npz": "7c038015d797f6f899c4a2c2eb5a1dd84dc27e793e994612e614084ae98b58a4",
+    "model_card.json": "fa04798b48259e614cdd4b54a34e642103d7daa3c435ca04b99beceeeaa62c6c",
+    "sensor_contract.json": "a78efde40508d298f2f1af444e163f0f9b7e46efb12158a642a159d8934dc5d5",
+    "weights.pt": "2e43934036ac8ce26901578a00e911aa56c32697a06d5506f4c478140cc78a99"
+  },
+  "1": {
+    "frontend.npz": "47cccf33ad8a5ba708d557e500cf48b7f3946be1b0f9f6eecffec6349955ec69",
+    "graph.npz": "7c038015d797f6f899c4a2c2eb5a1dd84dc27e793e994612e614084ae98b58a4",
+    "model_card.json": "d63f1811d4f4957da46241a949ded1068dcedc07685397d34a7ad1184f240aaa",
+    "sensor_contract.json": "a78efde40508d298f2f1af444e163f0f9b7e46efb12158a642a159d8934dc5d5",
+    "weights.pt": "e6cedf2481f1819050a841db86c84d3eef537116e0561fe32355f62fbd09172c"
+  },
+  "2": {
+    "frontend.npz": "47cccf33ad8a5ba708d557e500cf48b7f3946be1b0f9f6eecffec6349955ec69",
+    "graph.npz": "7c038015d797f6f899c4a2c2eb5a1dd84dc27e793e994612e614084ae98b58a4",
+    "model_card.json": "c54fda683e76d31944f11e4ffad6bfa689802058dbbfcdd16ec756e754496cc3",
+    "sensor_contract.json": "a78efde40508d298f2f1af444e163f0f9b7e46efb12158a642a159d8934dc5d5",
+    "weights.pt": "8210cb90ca61a2a9c054d4eddf021d7f7731cc2eb1a2152638792093aaff4d2d"
+  },
+  "3": {
+    "frontend.npz": "47cccf33ad8a5ba708d557e500cf48b7f3946be1b0f9f6eecffec6349955ec69",
+    "graph.npz": "7c038015d797f6f899c4a2c2eb5a1dd84dc27e793e994612e614084ae98b58a4",
+    "model_card.json": "c066475a9cac8a64fec40390fdd078558b3618e57b425d37ae438f41fba1f572",
+    "sensor_contract.json": "a78efde40508d298f2f1af444e163f0f9b7e46efb12158a642a159d8934dc5d5",
+    "weights.pt": "899a1d6dabc742d691a8acd613e926d0f85fd014f777673c051e8bbceebce62b"
+  },
+  "4": {
+    "frontend.npz": "47cccf33ad8a5ba708d557e500cf48b7f3946be1b0f9f6eecffec6349955ec69",
+    "graph.npz": "7c038015d797f6f899c4a2c2eb5a1dd84dc27e793e994612e614084ae98b58a4",
+    "model_card.json": "91469477449fce5dbbb9663147bad8ce530ce47ba358adf421613ed0de8dc109",
+    "sensor_contract.json": "a78efde40508d298f2f1af444e163f0f9b7e46efb12158a642a159d8934dc5d5",
+    "weights.pt": "f0cfb3777f8f7b880ace02608f002b3d904593aeb33428c49bf18aa9655db179"
+  }
+}

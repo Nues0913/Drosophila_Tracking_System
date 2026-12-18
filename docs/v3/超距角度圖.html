@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>超距後，改變多少方向才有機會？　FlyTrack V3</title>
+<style>
+:root{--bg:#f3f4ef;--ink:#193237;--muted:#4c6263;--line:#d9dfda;--pale:#edf0eb;--e1:#176269;--e2:#924220;--warm:#fff;--tag:#e7efec}
+*{box-sizing:border-box}
+html{color:var(--ink);background:var(--bg);font:16px/1.55 system-ui,"Noto Sans TC","PingFang TC",sans-serif;font-variant-numeric:tabular-nums}
+body,h1,h2,p{margin:0}
+main{max-width:1110px;width:94%;margin:clamp(16px,3.5vw,46px) auto 2.7em}
+h1{font-size:clamp(1.5rem,4.7vw,2.36rem);line-height:1.25;margin:10px 0}
+h2{font-size:1.1rem;line-height:1.4}
+small,.small,p,footer,label{color:var(--muted);font-size:.91rem}
+small,label{font-size:.83rem}
+.top{font-weight:750;color:var(--e1);font-size:.81rem;letter-spacing:.1em}
+.overview{max-width:85ch}
+.box{border-radius:15px;border:1px solid var(--line);background:var(--warm);padding:clamp(13px,2vw,23px);min-width:0}
+.controls{display:grid;grid-template-columns:1fr 1.8fr 1.35fr auto;gap:14px;align-items:end;margin:22px 0 16px}
+select,button{font:inherit;color:var(--ink);background:white;cursor:pointer;min-width:0}
+select,#reset{border:1px solid #849696;border-radius:7px;font-size:.98rem;line-height:1.2;min-height:41px;display:block;width:100%;padding:.5em;margin-top:6px}
+#reset{background:#1c3e45;color:white;padding:.6em 1.3em;border-color:#1c3e45}
+button:focus-visible,select:focus-visible{outline:3px solid #167ab3;outline-offset:3px}
+.grid{display:grid;grid-template-columns:1.55fr 1fr;gap:16px}
+.charts{display:flex;flex-direction:column}
+.tips{margin:7px 0 16px}
+.two{display:grid;grid-template-columns:3.1em 1fr 1fr;gap:9px;align-items:center}
+.thead{font-size:.86rem;font-weight:700;text-align:center;color:var(--muted);padding:0 .4em 5px}
+.left{color:var(--e1)}.right{color:var(--e2)}
+#bars{display:grid;gap:3px}
+.g{width:100%;padding:.38em .4em;border:1px solid transparent;border-radius:7px;min-height:42px;text-align:right}
+.g:hover{background:var(--pale)}
+.g[aria-pressed=true]{background:var(--tag);border-color:#a0bcb7}
+.g[aria-pressed=true] .degree{font-weight:760}
+.lane{display:grid;grid-template-columns:minmax(0,1fr) minmax(5.45em,max-content);align-items:center;gap:6px;min-width:0;font-size:.88rem}
+.track{background:#e3e7e2;height:11px;display:block;border-radius:3px;overflow:hidden}
+.track b{display:block;height:11px;background:var(--e1);min-width:0}
+.lane:last-child .track b{background:var(--e2)}
+.lane span+span{white-space:nowrap}
+#readout{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:.9em 0}
+#readout div{min-width:0;padding:9px 0 12px;border-bottom:1px solid var(--line)}
+#readout strong{display:block;font-size:clamp(1.2rem,2.5vw,1.9rem);font-weight:720;letter-spacing:-.035em;line-height:1.5}
+.note{margin-top:12px;font-size:.85rem}
+.break{margin-top:1.1em;border-top:1px solid var(--line);padding-top:1em}
+#degrees{white-space:nowrap}
+.excess{margin-top:16px}
+table{border-spacing:0;width:100%;font-size:.92rem;margin-top:.6em}
+td,th{border-bottom:1px solid var(--line);padding:.47em .25em;text-align:right;font-weight:500}
+th{font-weight:700}
+td:first-child,th:first-child{text-align:left}
+.summary{display:grid;grid-template-columns:.9fr 1.35fr;gap:26px;align-items:center}
+.summary p{margin:.5em 0}
+details{margin-top:14px}
+details p{margin-top:.65em}
+summary{cursor:pointer;font-weight:700}
+footer{margin:18px 3px;font-size:.82rem}
+label,select,.lane{min-width:0}
+@media(max-width:880px){.grid,.summary{grid-template-columns:1fr}.summary{gap:.3em}.controls{grid-template-columns:1fr 1.5fr;gap:.55em}.two{gap:8px}}
+@media(max-width:520px){.controls{grid-template-columns:1fr 1fr}.controls label:nth-child(2){grid-row:1;grid-column:1/-1}#reset{grid-column:1/-1;margin:0;font-size:.89rem;min-height:36px}
+ .two{grid-template-columns:2.5em 1fr 1fr;gap:5px}.g{padding:.2em .27em}.lane{grid-template-columns:minmax(0,1fr);gap:3px;font-size:.82rem}
+ select{font-size:.9rem}.thead{font-size:.8rem}.tips{font-size:.85rem}table{font-size:.87rem}.degree{font-size:.92rem}.lane span+span{grid-row:1;text-align:center}.track,.track b{height:9px}}
+@media(max-width:372px){.controls{grid-template-columns:1fr}#reset{margin-top:4px}.lane{font-size:.74rem}.box{padding:11px}}
+@media print{html{background:white}main{width:100%}.box{break-inside:avoid}#reset{display:none}.track b{print-color-adjust:exact}}
+</style>
+</head>
+<body>
+<main>
+<header>
+<div class="top">FLYTRACK　／　V3　·　原圖 A　·　種子 1</div>
+<h1>超距後，改變多少方向才有機會？</h1>
+<p class="overview">選一組已完成的回合，從失敗的那條路徑重新算。允許每步自行加速或減速，幅度以兩副模型該步的實際速差為限。還有多少回合註定追蹤不到 960 步？</p>
+</header>
+<div class="box controls" aria-label="分組">
+<label>模擬世界<select id="world"><option value="wind">Wind 風場</option><option value="v1compat">Puff 煙團</option></select></label>
+<label>衝突轉向參考 → 實驗終點<select id="group"><option value="lost">原成功 → 超距失敗</option><option value="still_far">原超距 → 仍然超距</option><option value="rescued">原超距 → 成功</option></select></label>
+<label>開發偏移<select id="panel"><option value="both">所有共同偏移</option><option value="1000">主測 1000</option></select></label>
+<button id="reset">重設</button>
+</div>
+<div class="grid">
+<section class="box charts">
+<h2>仍必定失敗的回合</h2>
+<p class="tips">點選容許的最大朝向差。色條表示該分組中已能排除成功的比例，右邊為回數與分母。數字越大，代表越難挽回。</p>
+<div class="two thead"><span>角度</span><span class="left">E1 整回合搜尋</span><span class="right">E2 感測校準</span></div>
+<div id="bars" role="group" aria-label="選擇朝向差上限"></div>
+<p class="note">角度表示在同一時間與原失敗路徑的朝向差。180° 表示方向不再受限。每一列是獨立的限制，列與列之間未內插。</p>
+</section>
+<section class="box" aria-live="polite">
+<h2>最多偏離原朝向 <span id="degrees"></span></h2>
+<div id="readout"></div>
+<p id="interpret"></p>
+<p class="note" id="base"></p>
+<div class="break">
+<h2>固定方向，只放寬速差</h2>
+<p class="note">另設整段都能改變的線速幅度。下表同樣列出仍必定失敗的回數。這些條件與圖中用逐步速差的條件分開。</p>
+<table><thead><tr><th>每步容許差</th><th class="left">E1</th><th class="right">E2</th></tr></thead><tbody id="fixed"></tbody></table>
+</div>
+</section>
+</div>
+<section class="box excess summary">
+<div><h2>實際路徑偏離多少？</h2>
+<p>把超過兩公尺的距離乘上時間，單位為 m·s。依兩條真實路徑，將差異分回移動速度與行進方向。</p>
+<p class="note">表內為實驗終點減參考的每回平均。正值表示離得更遠或離開更久。分項有四捨五入，不能單獨當成改動一個控制量的效果。</p></div>
+<table><thead><tr><th>超距量改變</th><th class="left">E1</th><th class="right">E2</th></tr></thead><tbody id="area"></tbody></table>
+</section>
+<details class="box"><summary>判定條件與資料來源</summary>
+<p>整回合 1,200 步，至少 960 步須在 2 m 內、相對方位不超出 45°，並且全程未接觸。圖中排除的回合，即使略去接觸、加速度和感測限制，仍有至少 241 步超過能追回的範圍。沒有被排除的回合可能仍會失敗。</p>
+<p>原感測迴路與十顆下降神經元均未改動。此圖只使用兩輪既有開發評測的回合分組，未作新評測。Wind 每批 1,024 回，Puff 每批 896 回，僅納入選取的轉移類別，兩次同場景的結果會重疊。若該類別無樣本，該格顯示長橫線。</p>
+<p>逐步線速差絕對值的積分，加上累積路長乘以兩倍的半角正弦，為可能位移差的上限。若目標到擴大後的扇形距離仍大於位移上限加 0.2 mm，本步一定失跟。以 1,199 個記錄到的後狀態判定。原結果不會因調整圖表而改變。</p>
+</details>
+<footer>本機離線圖表　·　FlyTrack V3　·　來源為超距路徑分解與逐回必要角度表</footer>
+</main>
+<script>
+'use strict';
+const report={"deg":[0.0,0.5,1.0,2.0,5.0,10.0,20.0,30.0,180.0],"outcomes":{"v1compat.E1.lost.1000":{"curve":[0,0,0,0,0,0,0,0,0],"during":2.5879265031258534,"heading":2.4580493160831747,"n":1,"speed":-0.42538216522993955,"total":2.032667076587677,"uniform":[0,0,0]},"v1compat.E1.lost.both":{"curve":[3,1,1,1,0,0,0,0,0],"during":2.5689920896640017,"heading":2.6358557393530684,"n":14,"speed":-0.2756750331230752,"total":2.36018072281565,"uniform":[3,1,0]},"v1compat.E1.rescued.1000":{"curve":[1,1,1,1,1,0,0,0,0],"during":-40.01747212773578,"heading":-39.82354782920914,"n":1,"speed":0.8570729293263795,"total":-38.96647495031357,"uniform":[1,1,1]},"v1compat.E1.rescued.both":{"curve":[4,4,4,4,3,1,0,0,0],"during":-28.834967317740347,"heading":-28.067509635414883,"n":4,"speed":0.15885925100639803,"total":-27.908650064468386,"uniform":[4,4,3]},"v1compat.E1.still_far.1000":{"curve":[29,28,28,27,25,15,1,0,0],"during":4.962203466083455,"heading":7.786167788064218,"n":29,"speed":-2.0753259587442305,"total":5.710841838655802,"uniform":[29,28,26]},"v1compat.E1.still_far.both":{"curve":[153,148,143,133,102,73,16,2,0],"during":4.081146873027154,"heading":5.328429726987528,"n":154,"speed":-2.1048911678981495,"total":3.223538582975215,"uniform":[154,147,125]},"v1compat.E2.lost.1000":{"curve":[1,1,1,1,0,0,0,0,0],"during":6.528798239658682,"heading":6.456303611301405,"n":2,"speed":-0.8670824575511913,"total":5.589221197366715,"uniform":[1,1,0]},"v1compat.E2.lost.both":{"curve":[16,12,11,6,2,1,0,0,0],"during":6.6592756027111,"heading":7.719555011090894,"n":30,"speed":-0.48825983075221135,"total":7.231295157670973,"uniform":[20,12,3]},"v1compat.E2.rescued.1000":{"n":0},"v1compat.E2.rescued.both":{"curve":[4,3,3,3,0,0,0,0,0],"during":-5.377996846913,"heading":-4.861509986259444,"n":5,"speed":-0.5643541954568005,"total":-5.425864095687866,"uniform":[4,3,0]},"v1compat.E2.still_far.1000":{"curve":[30,29,29,28,26,18,2,0,0],"during":9.807716459214687,"heading":13.270274378959153,"n":30,"speed":-2.4953089712831087,"total":10.77496532758077,"uniform":[30,29,28]},"v1compat.E2.still_far.both":{"curve":[152,148,145,140,115,83,23,3,0],"during":9.230565926552833,"heading":11.858096618562765,"n":152,"speed":-2.634053013025394,"total":9.224043633906463,"uniform":[152,146,130]},"wind.E1.lost.1000":{"curve":[5,5,4,4,3,2,0,0,0],"during":24.88611897067216,"heading":32.19714822116255,"n":5,"speed":-1.1159562715437807,"total":31.08119145393372,"uniform":[5,4,4]},"wind.E1.lost.both":{"curve":[30,29,25,23,19,12,5,2,0],"during":32.76773288096792,"heading":35.68471693523982,"n":33,"speed":-0.5808261255420124,"total":35.103890426231146,"uniform":[32,27,23]},"wind.E1.rescued.1000":{"curve":[1,1,1,1,1,1,1,0,0],"during":-115.33584453099243,"heading":-110.77504802947047,"n":1,"speed":-0.6883036193876417,"total":-111.46334772109986,"uniform":[1,1,1]},"wind.E1.rescued.both":{"curve":[9,9,8,8,7,6,3,2,0],"during":-68.11900663583053,"heading":-76.63601230506553,"n":9,"speed":-0.019515785961909553,"total":-76.65552766720454,"uniform":[9,9,8]},"wind.E1.still_far.1000":{"curve":[44,44,44,40,36,31,18,9,0],"during":-5.65739704963028,"heading":-3.098908561689696,"n":44,"speed":-1.099421153729771,"total":-4.198329734260386,"uniform":[44,44,39]},"wind.E1.still_far.both":{"curve":[299,298,295,286,267,214,129,59,0],"during":-3.0066131075045397,"heading":-2.357175783694951,"n":301,"speed":-1.804218622644164,"total":-4.161394433246498,"uniform":[300,297,279]},"wind.E2.lost.1000":{"curve":[6,6,5,5,3,2,1,0,0],"during":33.25918513590879,"heading":32.74514957154301,"n":6,"speed":-1.0594461358880782,"total":31.685703682899476,"uniform":[6,6,4]},"wind.E2.lost.both":{"curve":[26,26,23,23,19,17,8,3,0],"during":45.826936749943606,"heading":50.20019283608605,"n":28,"speed":-0.20672668305863665,"total":49.993465606229655,"uniform":[26,25,22]},"wind.E2.rescued.1000":{"curve":[1,1,1,1,0,0,0,0,0],"during":-2.9913638416913977,"heading":-3.2247047082948663,"n":1,"speed":-0.19726871135773175,"total":-3.4219733953475955,"uniform":[1,1,0]},"wind.E2.rescued.both":{"curve":[3,3,3,3,2,1,0,0,0],"during":-19.05235568058876,"heading":-21.930345666550068,"n":5,"speed":-0.38827842943732094,"total":-22.318624303340915,"uniform":[5,4,2]},"wind.E2.still_far.1000":{"curve":[40,40,40,40,38,34,23,14,0],"during":3.817475593061304,"heading":5.635218838245531,"n":40,"speed":-1.972054910055259,"total":3.6631636136770256,"uniform":[40,40,40]},"wind.E2.still_far.both":{"curve":[324,323,321,321,306,275,188,103,0],"during":8.253446959303265,"heading":10.82853672573431,"n":325,"speed":-2.3789252237430385,"total":8.449611434863169,"uniform":[324,322,314]}},"source":["09aa55c802a7ea90256b6613329f808b30e280378056f23b7294e47fbeda92b7","b77fd085e18e5dd130506cc6fa5ca02a148899c1f3f99dae78151590409090bd"]};
+const $=k=>document.getElementById(k);
+let selected=0;
+const print=(row,num)=>row.n?num+'／'+row.n:'—';
+const signed=v=>(Math.abs(v)<.005?'0.00':(v<0?'−':'+')+Math.abs(v).toFixed(2));
+function tag(label,value,cls=''){const q=document.createElement(label);q.className=cls;if(value!=null)q.textContent=value;return q}
+function populate(node,list,block,fmt){
+ node.replaceChildren(...list.map(([k,title])=>{
+   const row=tag('tr');row.append(tag('td',title));
+   for(const data of block)row.append(tag('td',data.n?fmt(data,k):'—'));
+   return row
+ }))
+}
+function update(){
+ const place=$('world').value,mode=$('group').value,panel=$('panel').value;
+ const data=['E1','E2'].map(label=>report.outcomes[[place,label,mode,panel].join('.')]);
+ const angle=report.deg[selected];
+ const current=[...$('bars').children];
+ report.deg.forEach((value,j)=>{
+   const el=current[j];el.replaceChildren(tag('span',value+'°','degree'));
+   const label=[value+' 度'];
+   data.forEach((x,i)=>{
+      const c=x.n?x.curve[j]:0, txt=print(x,c);
+      const q=tag('span',null,'lane');
+      const rail=tag('span',null,'track');
+      const b=tag('b');b.style.width=(x.n?100*c/x.n:0)+'%';
+      if(!x.n)rail.style.visibility='hidden';
+      rail.append(b);q.append(rail,tag('span',txt));el.append(q);
+      label.push((i?'E2':'E1')+' '+(x.n?txt+' 回':'無樣本'))
+   });
+   el.setAttribute('aria-label',label.join('，'));el.setAttribute('aria-pressed',String(j===selected));
+ });
+ $('degrees').textContent=angle+'°';
+ $('readout').replaceChildren(...data.map((x,j)=>{
+   const q=tag('div',null,j?'right':'left');
+   q.append(tag('b',j?'E2':'E1'));
+   const c=x.n?x.curve[selected]:0;
+   q.append(tag('strong',x.n?(100*c/x.n).toFixed(1)+'%':'—'),tag('small',x.n?c+'／'+x.n+' 回':'此組無樣本'));
+   return q
+ }));
+ $('interpret').textContent=angle===0?'維持原方向，只改線速。已排除的回合即使能預先知道怎麼加減速，也一定無法合格。':'允許的角度越大，這個界就越寬鬆。未被排除只代表仍有可能，不能算成挽回的回合。';
+ $('base').textContent=mode==='rescued'?'從原參考失敗的路徑算起。這兩組終點實際已成功。':'從實驗終點失敗的路徑算起。E1 和 E2 可能包含重複場景，兩欄不可直接相加。';
+ populate($('fixed'),[[0,'5 mm/s'],[1,'10 mm/s'],[2,'20 mm/s']],data,(x,j)=>print(x,x.uniform[j]));
+ populate($('area'),[['total','合計'],['speed','線速'],['heading','方向'],['during','其中遮蔽期的轉向']],data,(x,k)=>signed(x[k]));
+}
+report.deg.forEach((a,i)=>{const b=tag('button',null,'g two');b.type='button';b.onclick=()=>{selected=i;update()};$('bars').append(b)});
+for(const key of ['world','group','panel'])$(key).onchange=update;
+$('reset').onclick=()=>{for(const k of ['world','group','panel'])$(k).selectedIndex=0;selected=0;update()};
+update();
+</script>
+</body>
+</html>

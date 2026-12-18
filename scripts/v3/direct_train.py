@@ -20,7 +20,7 @@ from flytrack_v3.circuit import (
     install,
     load_circuit,
 )
-from flytrack_v3.deterministic import disable_tf32
+from flytrack_v3.deterministic import MatchedInference, disable_tf32
 from flytrack_v3.direct_search import (
     ALGORITHM,
     DIM,
@@ -232,6 +232,9 @@ def verified(c, basis, folder, step):
         and m["privilege_check"]["privileged_removed"]
         and m["privilege_check"]["action_error"] == 0
         and m["privilege_check"]["rejected"]
+        and m["privilege_check"]["steps"] == 32
+        and m["privilege_check"]["bitwise"]
+        and m["privilege_check"]["matched_products"] > 0
         and m["replay"]["restoration_error"] == 0
         and m["replay"]["rows"] == 16
         and m["replay"]["reference"] == ANCHOR
@@ -240,6 +243,44 @@ def verified(c, basis, folder, step):
     )
     install(c.policy, values)
     return search, state["ledger"], m
+
+
+@torch.no_grad()
+def raw_replay(actor, obs, sim, device):
+    """Keep both reset and action accumulation ordered, including the eyes.
+
+    Replay the recorded observation packets with the simulator detached. Store
+    independent copies even if the device reuses input or action buffers.
+    """
+    raw, expected = [], []
+    with MatchedInference() as online:
+        actor.reset(4, device)
+        for _ in range(32):
+            raw.append({k: v.clone() for k, v in obs.items()})
+            command = actor.act(obs, None)
+            expected.append(command.clone())
+            obs = sim.step(command).obs
+    del sim, obs, command
+    with MatchedInference() as offline:
+        actor.reset(4, device)
+        actual = torch.stack([actor.act(ob, None).clone() for ob in raw])
+    expected = torch.stack(expected)
+    require(
+        online.calls == offline.calls > 0
+        and expected.shape == actual.shape == (32, 4, 2)
+        and actual.dtype == expected.dtype == torch.float32
+        and torch.isfinite(expected).all()
+        and torch.equal(actual.view(torch.uint8), expected.view(torch.uint8)),
+        f"action mismatch without simulator (products {online.calls}/{offline.calls}, "
+        f"max_abs={float((actual - expected).abs().max()):.10g})",
+    )
+    return dict(
+        privileged_removed=True,
+        bitwise=True,
+        matched_products=online.calls,
+        action_error=0.0,
+        steps=32,
+    )
 
 
 @torch.no_grad()
@@ -319,18 +360,8 @@ def control_audit(c, basis, values, inputs):
     except ValueError as exc:
         forbidden = "Privileged" in str(exc)
     require(forbidden, "actor accepted simulator state")
-    actor = CircuitActor(c)
-    actor.reset(4, p.log_std.device)
-    raw = []
-    for _ in range(32):
-        command = actor.act(obs, None)
-        raw.append(({k: v.clone() for k, v in obs.items()}, command))
-        obs = sim.step(command).obs
-    del sim
-    actor.reset(4, p.log_std.device)
-    error = max(float((actor.act(ob, None) - cmd).abs().max()) for ob, cmd in raw)
-    require(error == 0.0, "action mismatch without simulator")
-    return report, dict(privileged_removed=True, rejected=forbidden, action_error=error, steps=32)
+    privilege = raw_replay(CircuitActor(c), obs, sim, p.log_std.device)
+    return report, dict(rejected=forbidden, **privilege)
 
 
 AUDIT = "0488d0c8a25ee8cca4de5ea49dcca1a2d89c46adb362b4acc1ef2028d69beff6"
@@ -400,6 +431,9 @@ def train(models, inputs, out, revision, stop, resume=None, checkpoint=None):
         step = read(resume / "model_card.json")["step"]
         require(step in SNAPSHOTS[:-1], "invalid resume boundary")
         search, ledger, _ = verified(primary, basis, resume, step)
+    # Fail before any new learning if a fresh device cannot reproduce the actor.
+    _, preflight = control_audit(primary, basis, basis.weights(search.center), inputs)
+    print("REPLAY_PREFLIGHT", preflight, flush=True)
     env = TrainingEpisodes(circuits)
     # Identical weights and seeds must give the same first episode across
     # all eight rows of the population. Excluded from the learning budget.

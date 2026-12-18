@@ -212,3 +212,46 @@ def test_locked_pool_is_a_cache_only(monkeypatch):
     torch.testing.assert_close(result, torch.ones(1, 4))
     assert mode.pool_calls == mode.calls == 1 and seen == [True]
     assert matrix.layout == torch.sparse_coo and torch.equal(matrix.values(), unchanged)
+
+
+@pytest.mark.parametrize("corrupt", [None, "signed_zero", "nan"])
+def test_privilege_replay_orders_reset_and_checks_action_bits(monkeypatch, corrupt):
+    from types import SimpleNamespace
+
+    from flytrack_v3.ordered import OrderedInference
+
+    from scripts.v3 import direct_train
+
+    monkeypatch.setattr(direct_train, "MatchedInference", OrderedInference)
+    matrix = torch.eye(4).to_sparse_csr()
+
+    class Sim:
+        def step(self, action):
+            # Reuse both buffers to catch audit code retaining mutable references.
+            ob["odor"].add_(1)
+            action.zero_()
+            return SimpleNamespace(obs=ob)
+
+    class Actor:
+        runs = 0
+
+        def reset(self, n, device):
+            self.runs += 1
+            self.state = torch.sparse.mm(matrix, torch.zeros((n, 2), device=device))
+
+        def act(self, packet, mask):
+            self.state = torch.sparse.mm(matrix, self.state + packet["odor"])
+            command = self.state.clone()
+            if corrupt == "signed_zero" and self.runs == 2 and self.state[0, 0] == 0:
+                command[0, 0] = -0.0
+            if corrupt == "nan":
+                command[0, 0] = float("nan")
+            return command
+
+    ob = {"odor": torch.zeros(4, 2)}
+    if corrupt:
+        with pytest.raises(ValueError, match="action mismatch"):
+            direct_train.raw_replay(Actor(), ob, Sim(), "cpu")
+    else:
+        evidence = direct_train.raw_replay(Actor(), ob, Sim(), "cpu")
+        assert evidence["bitwise"] and evidence["matched_products"] == 33

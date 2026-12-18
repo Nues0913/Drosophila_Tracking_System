@@ -373,6 +373,7 @@ def analyze(index):
         for m in MOTIONS
     }
     normal = {w: change(scores(vo, w, "normal"), scores(base, w, "normal")) for w in WORLDS}
+    normal_pooled = change(scores(vo, None, "normal"), scores(base, None, "normal"))
     more = change(
         scores(vo, metric="collision", non_occluded=True),
         scores(base, metric="collision", non_occluded=True),
@@ -430,7 +431,8 @@ def analyze(index):
     enough = all(len(t["paired"]) == 5 for t in plus.values())
     safe = all(d >= -TOL for x in motions.values() for d in x.values() if d is not None)
     contact_ok = more is not None and more <= 0.02 + TOL
-    preservation = all(d is not None and d >= -0.02 - TOL for d in normal.values()) and contact_ok
+    # Keep the original 256-episode, two-world normal criterion. Report both worlds too.
+    preservation = normal_pooled is not None and normal_pooled >= -0.02 - TOL and contact_ok
     gca = [primary["G-C " + v]["passed"] for v in eligible if eligible[v]["eligible"]]
     ga_pass = all(x is not None and x + TOL >= 0.80 for x in ga.values())
     e1_ok = all(x["eligible"] for x in interventions["VO3"]["premise"].values()) and any(
@@ -463,6 +465,7 @@ def analyze(index):
         main=plus,
         by_motion=motions,
         normal_delta=normal,
+        pooled_normal_delta=normal_pooled,
         extra_contacts=more,
         curved_normal=ga,
         primary=primary,

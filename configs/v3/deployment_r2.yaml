@@ -1,8 +1,8 @@
-# Independent of the withdrawn R1 protocol. No actor, benchmark or hardware is authorised.
+# Only the seed-1 fixed VO3 and V3 are admitted to the engineering comparison.
 spec_version: v3
 revision: 2
 schema_version: 2
-status: draft
+status: frozen
 world_version: v3-world-1
 parent_sha256: 1b487492b6d91b259e6b2b528535ccd3299a5e74d4654e2ae89387aeef319aed
 occlusion_views: {training: hide_target, planar: blackout, gazebo: blackout}
@@ -12,9 +12,9 @@ occlusion_s: [8, 38]
 success_rule: {distance_m: 2.0, bearing_deg: 45.0, fraction: 0.8, collision_invalidates: true}
 motions: [curved, wander]
 scenarios: [normal, occlusion, noise, conflict]
-episode_seeds: {stride: 100000, deployment: null}
-seal: null
-compact: null
+episode_seeds: {stride: 100000, deployment: 1383000000}
+seal: 46d003beab24ef5d531950a1b5051741ca65b89e202458669ad72a6d5516998f
+compact: 91c97f08fb499df2a354266a9bbee30028fcf84923e19f865a814a174d271b48
 scenario_sha256:
   configs/scenarios/conflict.yaml: ad561106446f51342c9f1c986e3d208df97cc4324ff975a4fd0328ead4ad18ac
   configs/scenarios/noise.yaml: d42e0173fda9486120b284b703bf37b18511aa8964f8d794378472692915cf15
@@ -23,8 +23,8 @@ scenario_sha256:
 deployment:
   worlds: [v1compat, wind]
   episodes_per_actor_world: 24
-  actors: []
-  train_seed: null
+  actors: [VO3, V3]
+  train_seed: 1
   pairing: {episodes_per_cell: 3, offset: 0, require_matching_success_and_contact: true}
   latency: {episodes: 15, motion: curved, scenario: normal, offset: 1000}
   latency_clock: monotonic_shared_host

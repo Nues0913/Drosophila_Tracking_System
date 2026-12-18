@@ -54,14 +54,27 @@ def test_cache_survives_device_move(tmp_path, monkeypatch):
     assert key == p._rest_cache_key() and state[0, 0].item() == 0.125
 
 
-def test_draft_is_not_a_release():
-    assert not portable.RELEASES
-    cfg = yaml.safe_load(deploy.PROTOCOL.read_text())
-    assert cfg["status"] == "draft" and not cfg["deployment"]["actors"]
+def test_exact_registered_pair_and_the_original_draft_rejection(tmp_path, monkeypatch):
+    cfg, _ = deploy.protocol_files(sha256(deploy.PROTOCOL))
+    assert cfg["deployment"]["actors"] == ["VO3", "V3"]
+    assert cfg["deployment"]["train_seed"] == 1
+    assert cfg["episode_seeds"]["deployment"] == 1383000000
+    assert portable.RELEASES == {
+        "9d83e0fa77de48b9fc82bc7de52392f01c95fc8ba75bc4af1b4c5fe857f4fe26",
+        "a6fd67a7ccffcdea8dc820ffced3a0c28625c4e14cac89a30559a305b5c4acc5",
+    }
+    assert cfg["seal"] == "46d003beab24ef5d531950a1b5051741ca65b89e202458669ad72a6d5516998f"
+    assert cfg["compact"] == "91c97f08fb499df2a354266a9bbee30028fcf84923e19f865a814a174d271b48"
     assert cfg["occlusion_views"] == dict(
         training="hide_target", planar="blackout", gazebo="blackout"
     )
     assert matrix.scenario_hashes(cfg) == cfg["scenario_sha256"]
+    cfg.update(status="draft", compact=None, seal=None)
+    cfg["deployment"].update(actors=[], train_seed=None)
+    cfg["episode_seeds"]["deployment"] = None
+    file = tmp_path / "draft.yaml"
+    file.write_text(yaml.safe_dump(cfg))
+    monkeypatch.setattr(deploy, "PROTOCOL", file)
     with pytest.raises(ValueError, match="frozen"):
         deploy.protocol_files(sha256(deploy.PROTOCOL))
 

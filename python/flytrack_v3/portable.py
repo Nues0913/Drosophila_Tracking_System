@@ -35,7 +35,13 @@ BASE = (
     "sensor_contract.json",
     "weights.pt",
 )
-RELEASES = frozenset()  # No circuit is registered for formal deployment yet.
+# SHA256SUMS for the frozen seed-1 engineering comparison only.
+RELEASES = frozenset(
+    {
+        "9d83e0fa77de48b9fc82bc7de52392f01c95fc8ba75bc4af1b4c5fe857f4fe26",  # VO3
+        "a6fd67a7ccffcdea8dc820ffced3a0c28625c4e14cac89a30559a305b5c4acc5",  # V3
+    }
+)
 
 
 class Runtime(nn.Module):

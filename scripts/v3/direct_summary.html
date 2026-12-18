@@ -1,0 +1,288 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<title>FlyTrack V3 · 整回合搜尋</title>
+<style>
+:root{--paper:#f1f3ec;--card:#fffefa;--ink:#193431;--dim:#4c6461;--muted:#d8dfd6;--deep:#143c39;--green:#037563;--sea:#0d7762;--mint:#95ead0;--rust:#a53d22;--coral:#c85632;--bad:#ffede3;--good:#ddf5ea;--same:#39556c;--pale:#dce4db}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.65 system-ui,"Noto Sans TC","PingFang TC",sans-serif;font-variant-numeric:tabular-nums}
+h1,h2,h3,p{margin:0}h1{font-size:clamp(1.7rem,4vw,3.25rem);font-weight:750;line-height:1.25;letter-spacing:-.025em}
+h2{font-size:clamp(1.25rem,2.4vw,1.65rem);line-height:1.35;margin:.25em 0 .32em}h3{font-size:1.02rem;font-weight:690}small,.muted{font-size:.875rem;color:var(--dim)}a{color:var(--green)}
+main,header>div,footer{width:min(1120px,93%);margin:auto}
+header{background:var(--deep);color:#fffefa}header>div{padding:24px 0 27px}
+.super{display:flex;justify-content:space-between;align-items:center;gap:.5em;flex-wrap:wrap;letter-spacing:.06em;font-size:.82rem;font-weight:670;color:#b6e6d5}
+.title{margin:20px 0 12px}header p{max-width:78ch;color:#d5eeea;font-size:.995rem}
+#marker{font-size:.88rem;padding:.15rem .72rem;border:1px solid #64928d;border-radius:2rem}
+#hero{display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px;padding-top:21px}
+#hero article{border-top:1px solid #55807d;padding-top:.58rem}
+#hero b{display:block;font-size:clamp(1.25rem,3.6vw,2.18rem);color:#fff;line-height:1.4}
+#hero small{color:#d6e6e1}
+main{padding-top:20px}
+section{margin:0 auto 20px;padding:clamp(15px,2.9vw,31px);border-radius:14px;border:1px solid #d9dfd5;background:var(--card)}
+.kicker{font-weight:720;color:var(--green);font-size:.78rem;letter-spacing:.105em}
+.hrow{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px}
+.pill{display:inline-block;white-space:nowrap;color:var(--green);background:var(--good);font-size:.83rem;font-weight:670;border-radius:5px;min-width:4.1em;text-align:center;padding:.1em .4em}.miss{color:var(--rust);background:var(--bad)}
+.matrix{display:grid;grid-template-columns:1.3fr 1fr .85fr .85fr .85fr .8fr;gap:.4rem;font-size:.94rem;align-items:center;border-bottom:1px solid var(--muted);padding:.53rem 0}
+.matrix>span:not(:first-child){text-align:right}
+.head{color:var(--dim);font-size:.83rem;font-weight:650;border-top:1px solid var(--muted);background:#f3f6ef}
+.matrix>span:nth-child(5){font-weight:700}
+#guard{display:flex;gap:.5rem;flex-wrap:wrap;margin:12px 0 7px}#guard>span{font-weight:530;font-size:.88rem}
+details{margin-top:16px}summary{cursor:pointer;color:var(--sea);font-weight:670}summary:focus-visible,button:focus-visible,select:focus-visible{outline:3px solid #bb8119;outline-offset:3px}
+button,select{border:1px solid #91a7a1;border-radius:7px;background:var(--card);font:inherit;cursor:pointer;min-height:40px;padding:5px .85rem;color:var(--ink)}
+button:hover,select:hover{background:#e1efe8}
+button[aria-pressed=true]{background:var(--deep);border-color:var(--deep);color:white}
+.filters{display:flex;align-items:center;gap:.4rem;flex-wrap:wrap}.filters label{margin-left:.5rem;color:var(--dim)}
+#inspector{font-size:1.13rem;margin:16px 0 10px}
+.row2{display:grid;grid-template-columns:1fr 1fr;gap:24px}
+.col{min-width:0}
+.pane{border:1px solid var(--muted);border-radius:10px;padding:16px}
+.bar{display:flex;overflow:hidden;height:13px;background:var(--muted);margin:.32em 0 .6em;border-radius:3px}
+.cat0,.gain{background-color:var(--green)}.cat1,.loss{background-color:var(--coral)}.cat2{background:#ac8023}.cat3{background:#713d56}.cat4,.kept{background:var(--same)}.cat5,.neither{background-color:var(--pale)}
+.band{font-size:.93rem;margin-bottom:12px}.band>div:first-child{display:flex;justify-content:space-between;font-weight:640;gap:1em}
+.leg{display:flex;gap:5px 14px;flex-wrap:wrap;color:var(--dim);font-size:.84rem}
+.leg i{width:11px;height:11px;display:inline-block;border-radius:2px;margin-right:5px}
+#process{display:grid;grid-template-columns:1fr 1fr;gap:12px;border-top:1px solid var(--muted);padding-top:12px;margin-top:12px}
+#process div{font-size:.835rem;color:var(--dim)}#process b{display:block;font-size:1.075rem;color:var(--ink)}
+.grids{display:flex;justify-content:space-around;gap:.85rem;margin:10px 0 13px}
+.block{min-width:0;max-width:189px;flex:1;text-align:center}
+.sceneGrid{display:grid;grid-template-columns:repeat(8,1fr);gap:3px;margin:5px auto 1px}
+.sceneGrid button{min-height:0;border-radius:3px;border:0;aspect-ratio:1;width:100%;padding:0;line-height:1;font-weight:700;font-size:.76rem;color:white}
+.sceneGrid button:focus-visible{outline-color:#c68a06}
+.sceneGrid .neither{color:#576b64}.sceneGrid button:hover,.sceneGrid button.chosen{box-shadow:0 0 0 2px #012724;position:relative}
+#detail{padding:9px 12px;border-left:3px solid var(--deep);background:#f1f4ee;min-height:78px;margin-top:14px;font-size:.9rem}
+#detail strong{display:block}
+table{border-collapse:collapse;width:100%;margin:.65rem 0;font-size:.93rem}
+th,td{text-align:right;border-bottom:1px solid var(--muted);padding:.41rem .16rem}
+th{font-size:.845rem;color:var(--dim)}th:first-child,td:first-child{text-align:left}
+#offsets button{padding:3px 4px;min-height:32px;border:0;background:transparent;color:var(--sea);font-weight:670}
+#offsets tr.active{background:#dff3ea}
+#offsets .pair{display:flex;align-items:center;height:15px}.pair span{flex:1;height:100%;display:flex;justify-content:flex-end;background:#f2f3ee}
+.pair span+span{border-left:1px solid #617870;justify-content:flex-start}
+.pair i{display:block;height:100%;background-color:var(--coral)}.pair span+span i{background-color:var(--green)}
+#offsets table{table-layout:fixed}#offsets th:nth-child(2){width:36%}#offsets th:first-child{width:26%}.uparrow{color:var(--green)}.downarrow{color:var(--rust)}
+.rule{height:1px;background:var(--muted);margin:20px auto}
+#chains tr:last-child{font-weight:700}
+footer{padding:0 .15rem 32px;font-size:.85rem;color:var(--dim);overflow-wrap:anywhere}
+#exports{display:flex;gap:.55rem;flex-wrap:wrap;margin:12px 0}
+#summaryText{padding:13px 14px;border-left:3px solid var(--sea);background:#f3f6ef;margin-top:14px}
+@media(max-width:830px){
+ .row2{grid-template-columns:1fr;gap:16px}
+ .grids{justify-content:center;gap:1.3rem}
+ .matrix{font-size:.875rem}
+ .filters label{margin-left:0}
+}
+@media(max-width:620px){
+ body{font-size:15px}.super{letter-spacing:0}
+ header>div{padding:16px 0 18px}header p{font-size:.94rem}.title{margin:13px 0}
+ #hero{gap:7px;padding-top:13px}#hero small{font-size:.76rem}
+ #hero b{font-size:clamp(1.04rem,5.1vw,1.41rem)}
+ .matrix{grid-template-columns:1fr 1fr 1fr;gap:6px;font-size:.86rem;padding:10px 0}
+ .matrix>span:nth-child(6){grid-column:3;grid-row:1}.matrix>span:nth-child(2){text-align:center;font-size:.78rem}
+ .matrix>span:first-child{font-weight:650}
+ .matrix>span:nth-child(n+3):nth-child(-n+5){display:flex;flex-flow:column;padding:4px 0;background:#f5f6f0;text-align:center}
+ .matrix>span:nth-child(n+3):nth-child(-n+5):before{content:attr(data-label);font-size:.77rem;color:var(--dim);font-weight:440}
+ .head{display:none}
+ .filters{gap:5px}.filters button,.filters select{font-size:.87rem;padding:4px .5rem}
+ .pane{padding:12px}.grids{gap:.8rem}.sceneGrid{gap:3px}
+ .sceneGrid button{font-size:min(.69rem,2.52vw)}
+ #offsets th{font-size:.78rem}table{font-size:.86rem}
+ #offsets th:first-child{width:23%}
+ #process{gap:6px}
+ #process b{font-size:1rem}
+ .leg{gap:4px 9px}
+ section{margin-bottom:13px}
+}
+@media(max-width:370px){main,header>div,footer{width:95%}.filters label{width:100%}.pane{padding:9px}section{padding:11px}th,td{font-size:.77rem}#offsets th:nth-child(2){width:27%}.grids{gap:9px}}
+@media print{body{background:white;color:#111}section{break-inside:avoid}#exports{display:none}header{background:white;color:var(--ink)}header small,header p,.super,#hero b,#hero small{color:var(--ink)}.bar,.leg,.sceneGrid,.pair{print-color-adjust:exact}}
+</style>
+</head>
+<body>
+<header><div>
+<div class="super"><span>FLYTRACK &nbsp; / &nbsp; V3 &nbsp; · &nbsp; E1</span><span id="marker">原圖 A　種子 1　固定十顆 DN</span></div>
+<div class="title"><h1 id="headline">整回合搜尋</h1></div>
+<p id="verdict"></p>
+<div id="hero"></div>
+</div></header>
+<main>
+<section aria-labelledby="gtitle">
+<div class="hrow"><div><div class="kicker">01　主測固定在偏移 1000</div><h2 id="gtitle">六項門檻逐項核對</h2></div><div id="badges"></div></div>
+<p class="muted">前四項看 Wind 遮蔽，後兩項合併 Wind 和 Puff。下表同時套用原始門檻和本批 VO2 相對門檻。曲線與漫遊欄依序為成功、碰撞次數。</p>
+<div id="matrix"></div>
+<details open><summary>五項保留與新場景重現</summary><div id="guard"></div><p id="fresh"></p></details>
+</section>
+<section aria-labelledby="stitle">
+<div class="hrow"><div><div class="kicker">02　同一場景、兩種策略</div><h2 id="stitle">哪些成功保住了，哪些流失了</h2></div>
+<div class="filters"><button type="button" id="wind" aria-pressed="true">Wind</button><button type="button" id="v1compat" aria-pressed="false">Puff</button>
+<label for="offset">偏移</label><select id="offset"></select></div></div>
+<p class="muted">切換世界或偏移只改變下方的配對比較，主測門檻保持不變。每種策略都從相同的場景條件獨立追蹤。</p>
+<h3 id="inspector" aria-live="polite"></h3>
+<div class="row2">
+<div class="col pane"><h3>遮蔽回合結果</h3><div id="terminal"></div><div id="legend" class="leg"></div><div id="process"></div><p class="muted" id="scope"></p></div>
+<div class="col pane"><h3 id="pairText"></h3><div class="grids" id="grid"></div><div id="statusKey" class="leg"></div>
+<div id="detail" aria-live="polite"></div>
+<small>點選任一格查看給定場景。也能用方向鍵移動。每格一回，曲線與漫遊各 64 回。</small></div>
+</div>
+<details><summary>查看各類失敗與保留成績</summary><div id="chains"></div></details>
+</section>
+<section>
+<div class="kicker">03　跨場景重現</div><h2 id="trend"></h2>
+<div class="row2">
+<div class="col" id="offsets"></div>
+<div class="col">
+<h3>新模型減衝突轉向模型</h3>
+<div class="filters"><label for="pool">統計範圍</label><select id="pool"><option value="pooled">全部偏移</option><option value="primary">主測</option><option value="new">新偏移</option><option value="other">其他舊偏移</option></select></div>
+<div id="bands"></div>
+</div>
+</div>
+<p id="summaryText"></p>
+</section>
+</main>
+<footer><b>計分方式</b>　每回 1,200 步，至少追蹤 960 步且全程沒有接觸才算成功。碰到目標或牆壁皆失敗。超距與其他失敗另列。方向回正只統計已發生的首次偏航事件。<br>
+<span id="version"></span></footer>
+<script>
+"use strict";
+const info=__DATA__;
+const data=info.data;
+const titles=['VO2','衝突轉向',info.preview?'歷史對照':'整回合搜尋'];
+const key=['wind','v1compat'];
+const outcomes=['success','target','wall','both','too_far','other_miss'];
+const reasons=['成功','碰目標','碰牆','兩者皆碰','超距','其他失敗'];
+const recovery={no_exit:'未發生偏航',recovered:'四秒內回正',unrecovered:'四秒內未回正',censored:'觀察不足'};
+const labels=['VO2','衝突轉向',info.preview?'歷史對照':'搜尋終點'];
+const el=id=>document.getElementById(id);
+const sign=x=>x>0?'+'+x:String(x).replace('-','−');
+const pct=x=>x===null?'–':(100*x).toFixed(1)+'%';
+const pp=x=>x===null?'–':sign(x.toFixed(1));
+const mm=x=>x===null?'–':x.toFixed(1);
+const pass=x=>Object.values(x).filter(Boolean).length;
+const chip=(s,ok)=>'<span class="pill '+(ok?'':'miss')+'">'+s+'</span>';
+const tab=(h,rows)=>'<table><thead><tr>'+h.map(v=>'<th>'+v+'</th>').join('')+'</tr></thead><tbody>'+rows.map(q=>'<tr>'+q.map(c=>'<td>'+c+'</td>').join('')+'</tr>').join('')+'</tbody></table>';
+let world='wind',offset=1000,selected=0;
+const groups=(w,off,cond='occlusion')=>data.arms.map(name=>data.table.find(z=>z.world===w&&z.model===name&&z.scenario===cond&&z.offset===off&&z.motion==='pooled'));
+const textWorld=()=>world==='wind'?'Wind':'Puff';
+function begin(){
+ const L=info.limits,checks=info.checks,k=pass(checks),s=pass(info.retention);
+ const ok=k===6&&s===5&&info.replicated;
+ const b=info.base[2],c=info.base[1];
+ el('headline').textContent=info.preview?'歷史資料版面檢查':ok?'整回合搜尋通過開發門檻':'整回合搜尋的驗證結果';
+ const lines=[
+ ['遮蔽成功','≥ '+L.wind[0],q=>q.wind[0],'success_gain'],
+ ['遮蔽碰撞','≤ '+L.wind[1],q=>q.wind[1],'collision_reduction'],
+ ['曲線','≥'+L.curved[0]+' ／ ≤'+L.curved[1],q=>q.curved.join(' ／ '),'curved'],
+ ['漫遊','≥'+L.wander[0]+' ／ ≤'+L.wander[1],q=>q.wander.join(' ／ '),'wander'],
+ ['正常成功','≥ '+L.normal,q=>q.normal,'pooled_normal'],
+ ['非遮蔽接觸','≤ '+L.contacts,q=>q.contacts,'pooled_non_occluded_contacts']];
+ const fail=lines.filter(q=>!checks[q[3]]).map(q=>q[0]);
+ el('verdict').textContent='與衝突轉向相比，Wind 主測成功從 '+c.wind[0]+' 回變為 '+b.wind[0]+' 回，碰撞從 '+c.wind[1]+' 回變為 '+b.wind[1]+' 回。'+(fail.length?'未過項目包括'+fail.join('、')+'。':'六關均通過。')+(ok?'可以進一步驗證。':'本批沒有合格候選。')+'單種子研究不具部署資格。';
+ el('hero').innerHTML=[[b.wind[0]+' / 128','Wind 遮蔽成功'],[b.wind[1]+' / 128','Wind 遮蔽碰撞'],[b.normal+' / 256','兩世界正常成功']].map(q=>'<article><b>'+q[0]+'</b><small>'+q[1]+'</small></article>').join('');
+ el('badges').innerHTML=chip('六關 '+k+' / 6',k===6)+' '+chip('保留 '+s+' / 5',s===5)+' '+chip(info.replicated?'新偏移通過':'新偏移未過',info.replicated);
+ const header=['檢查項目','門檻',...labels,'結果'];
+ el('matrix').innerHTML='<div class="matrix head">'+header.map(v=>'<span>'+v+'</span>').join('')+'</div>'+lines.map(([name,lim,fn,gate])=>'<div class="matrix"><span>'+name+'</span><span>'+lim+'</span>'+info.base.map((q,i)=>'<span data-label="'+labels[i]+'">'+fn(q)+'</span>').join('')+'<span>'+chip(checks[gate]?'通過':'未過',checks[gate])+'</span></div>').join('');
+ el('guard').innerHTML=['Wind 正常','Puff 正常','Wind 噪聲','Puff 噪聲'].map((name,i)=>chip(name+' '+b.visible[i]+(b.visible[i]>=L.visible[i]?' ≥ ':' < ')+L.visible[i],b.visible[i]>=L.visible[i])).join(' ')+chip('接觸 '+b.contacts+(b.contacts<=L.extra?' ≤ ':' > ')+L.extra,b.contacts<=L.extra);
+ const h=groups('wind',data.holdout);
+ el('fresh').textContent='新偏移 '+data.holdout+' 要求 Wind 遮蔽成功增加且碰撞不增。成功 '+h[1].success+' → '+h[2].success+'，碰撞 '+h[1].collision+' → '+h[2].collision+'。';
+}
+function pairType(i){
+ const ok=a=>a[i][0]==='success';
+ const r=info.roster[offset+'-'+world];
+ return ok(r[1])?(ok(r[2])?'kept':'loss'):(ok(r[2])?'gain':'neither');
+}
+function meaning(k){return {kept:'保住成功',loss:'失去成功',gain:'新增成功',neither:'兩者都失敗'}[k]}
+function select(i,focus=false){
+ const old=el('grid').querySelector('.chosen');
+ if(old){old.tabIndex=-1;old.classList.remove('chosen');old.setAttribute('aria-pressed','false')}
+ selected=i;
+ const now=el('s'+i);
+ now.tabIndex=0;now.classList.add('chosen');now.setAttribute('aria-pressed','true');
+ if(focus)now.focus();
+ const roster=info.roster[offset+'-'+world];
+ const headers=(i%2?'漫遊':'曲線')+'　場景 '+(1220100000+offset+Math.floor(i/2));
+ el('detail').innerHTML='<strong>'+headers+'　'+meaning(pairType(i))+'</strong>'+[1,2].map(k=>{
+  const q=roster[k][i];
+  return '<div>'+labels[k]+'　'+reasons[outcomes.indexOf(q[0])]+'，追蹤 '+q[1]+' 步，'+(recovery[q[2]]||'觀察不足')+'</div>'
+ }).join('');
+}
+function grid(){
+ let nodes='',starter=null;
+ for(let m=0;m<2;m++){
+  nodes+='<div class="block"><b>'+(m?'漫遊':'曲線')+'</b><div role="group" aria-label="'+(m?'漫遊':'曲線')+'的 64 回合" class="sceneGrid">';
+  for(let j=0;j<64;j++){
+   const i=2*j+m,klass=pairType(i),t=meaning(klass);
+   if(klass==='gain'&&starter===null)starter=i;
+   const ch={gain:'+',loss:'−',kept:'✓',neither:'·'}[klass];
+   nodes+='<button type="button" id="s'+i+'" tabindex="-1" class="'+klass+'" aria-pressed="false" aria-label="第 '+(j+1)+' 格，'+t+'" title="'+t+'">'+ch+'</button>';
+  }
+  nodes+='</div></div>';
+ }
+ el('grid').innerHTML=nodes;
+ for(let i=0;i<128;i++){
+  let b=el('s'+i);
+  b.onclick=()=>select(i);
+  b.onkeydown=e=>{
+   const move={ArrowLeft:-1,ArrowRight:1,ArrowUp:-8,ArrowDown:8};
+   if(e.key in move){
+     e.preventDefault();
+     const j=Math.floor(i/2)+(i%2)*64;
+     const q=Math.max(0,Math.min(127,j+move[e.key]));
+     select(2*(q%64)+Math.floor(q/64),true);
+   }
+  };
+ }
+ const ls=['kept','gain','loss','neither'];
+ el('statusKey').innerHTML=ls.map(k=>'<span><i class="'+k+'"></i>'+meaning(k)+' '+el('grid').querySelectorAll('.'+k).length+'</span>').join('');
+ select(starter===null?0:starter);
+}
+function show(){
+ const a=groups(world,offset);
+ const z=a[2];
+ el('inspector').textContent=textWorld()+'　偏移 '+offset+'　'+(offset===data.holdout?'新場景':'')+'　成功 '+a[1].success+' → '+z.success+'，碰撞 '+a[1].collision+' → '+z.collision;
+ el('pairText').textContent='新增 '+z.gained+' 回，流失 '+z.lost+' 回，淨變化 '+sign(z.gained-z.lost)+' 回';
+ el('terminal').innerHTML=a.map((r,j)=>'<div class="band"><div><span>'+titles[j]+'</span><span>成功 '+r.success+'　碰撞 '+r.collision+'</span></div><div class="bar">'+outcomes.map((k,i)=>'<div class="cat'+i+'" style="width:'+(r[k]*100/128)+'%" title="'+reasons[i]+' '+r[k]+'"></div>').join('')+'</div>').join('');
+ el('legend').innerHTML=reasons.map((s,i)=>'<span><i class="cat'+i+'"></i>'+s+' '+z[outcomes[i]]+'</span>').join('');
+ el('process').innerHTML=[['四秒內回正／偏航回合',x=>x.recovered+' / '+x.exits],['遮蔽固定窗追蹤率',x=>pct(x.window)],['近距指令 mm/s',x=>mm(x.near_mm)],['追趕指令 mm/s',x=>mm(x.chase_mm)]].map(q=>'<div>'+q[0]+'<b>'+q[1](a[1])+' → '+q[1](z)+'</b></div>').join('');
+ el('scope').textContent='色條每列合計 128 回，圖例列出搜尋終點的次數。箭頭比較衝突轉向與搜尋終點，速度僅計入符合條件的步。';
+ let table=[...outcomes.map((k,i)=>[reasons[i],...a.map(t=>t[k])])];
+ for(let [field,desc] of [['recovered','四秒回正'],['unrecovered','四秒未回正'],['censored','觀察不足'],['no_exit','無偏航']])table.push([desc,...a.map(t=>t[field])]);
+ for(let cond of ['normal','noise','conflict']){
+  table.push([{normal:'正常成功',noise:'噪聲成功',conflict:'干擾成功'}[cond],...groups(world,offset,cond).map(t=>t.success)]);
+ }
+ el('chains').innerHTML=tab(['每組 128 回',...labels],table);
+ grid();trends();bands();
+}
+function trends(){
+ let offsets=data.offsets.filter(x=>world==='wind'||x!==25000);
+ el('trend').textContent=textWorld()+'　不同偏移下的新增與流失';
+ let max=Math.max(1,...offsets.flatMap(k=>groups(world,k).slice(-1).flatMap(r=>[r.gained,r.lost])));
+ el('offsets').innerHTML='<table><thead><tr><th>偏移</th><th>流失　新增</th><th>淨增</th><th>碰撞差</th></tr></thead><tbody>'+offsets.map(k=>{
+   const a=groups(world,k),q=a[2];
+   return '<tr class="'+(offset===k?'active':'')+'"><td><button type="button" data-offset="'+k+'">'+k+(k===data.holdout?'*':'')+'</button></td><td><div class="pair" aria-label="流失 '+q.lost+'，新增 '+q.gained+'"><span><i style="width:'+(100*q.lost/max)+'%"></i></span><span><i style="width:'+(100*q.gained/max)+'%"></i></span></div></td><td>'+sign(q.gained-q.lost)+'</td><td>'+sign(q.collision-a[1].collision)+'</td></tr>';
+ }).join('')+'</tbody></table><small>橙色為流失，綠色為新增。* 代表新偏移。選取偏移可返回上方的對應回合。</small>';
+ for(let node of el('offsets').querySelectorAll('button'))node.onclick=()=>{offset=Number(node.dataset.offset);el('offset').value=String(offset);show();el('stitle').scrollIntoView({block:'start'});el('offset').focus({preventScroll:true})};
+}
+function bands(){
+ const report=data.pairs[world].conflict[el('pool').value], delta=report.delta;
+ const names={success:'成功',collision:'碰撞',too_far:'超距',tracked:'全場追蹤',window:'遮蔽追蹤'};
+ el('bands').innerHTML=tab(['項目','差值','95% 區間'],Object.keys(names).map(k=>[names[k],pp(delta[k].pp),pp(delta[k].lo)+' ～ '+pp(delta[k].hi)]))+'<small>單位為百分點。共 '+report.n+' 對回合，'+report.unique_seeds+' 個場景種子。碰撞與超距以負值為改善。</small>';
+ el('summaryText').textContent='各偏移內按場景種子配對重抽 20,000 次，曲線與漫遊一起抽。區間只描述現有場景的變異。全批只有一個模型訓練種子，無法據此估計重新訓練的變異。';
+}
+function choose(w){
+ world=w;
+ for(let name of key)el(name).setAttribute('aria-pressed',String(w===name));
+ const opts=data.offsets.filter(x=>w==='wind'||x!==25000);
+ if(!opts.includes(offset))offset=1000;
+ el('offset').innerHTML=opts.map(x=>'<option value="'+x+'">'+x+(x===data.holdout?'（新）':'')+'</option>').join('');
+ el('offset').value=String(offset);
+ show();
+}
+el('wind').onclick=()=>choose('wind');el('v1compat').onclick=()=>choose('v1compat');
+el('offset').onchange=()=>{offset=Number(el('offset').value);show()};
+el('pool').onchange=bands;
+el('version').textContent='本批共 '+data.rows.toLocaleString()+' 回。程式版本 '+info.revision.slice(0,12)+'。逐場記錄和統計另收於本批資料表。';
+begin();choose('wind');
+</script>
+</body>
+</html>

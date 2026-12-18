@@ -364,6 +364,9 @@ def scenario_hashes(cfg, root=ROOT):
 
 def run(args):
     check_external(args)
+    limit = getattr(args, "max_new_cells", None)
+    if limit is not None and (type(limit) is not int or limit < 1):
+        raise ValueError("a batch must allow at least one new cell")
     cfg, _ = protocol_files(args.expected)
     manifest = check_manifest(args.actors, cfg, args.expected, True)
     binary = sha256(args.compact)
@@ -418,11 +421,17 @@ def run(args):
         raise ValueError("deployment settings changed")
     results = {}
     missing = 0
+    new_cells = 0
     for cell in cells(cfg, args.engine):
         path = args.out / cell.path
         card = cards[cell.variant]
         dest = path / "result.json"
         if not dest.exists():
+            # A budget boundary may only defer the next cell in the fixed order.
+            # Recheck all preceding evidence on resume and never seal a partial batch.
+            if limit is not None and new_cells >= limit:
+                print("PAUSED", args.engine, len(results), "NEXT", cell.path, flush=True)
+                return 3
             path.mkdir(parents=True, exist_ok=True)
 
             def start(folder, base, n, cell=cell):
@@ -439,6 +448,7 @@ def run(args):
                     files=attempt_hashes(path),
                 ),
             )
+            new_cells += 1
         records = check_cell(path, cell, args.engine, cfg, card, binary)
         missing += sum(bool(x["unavailable"]) for x in records)
         results[str(cell.path)] = sha256(dest)
@@ -462,6 +472,11 @@ if __name__ == "__main__":
     p.add_argument("--policy-cpu", type=int)
     p.add_argument("--clock-ms", type=int, choices=[1, 2, 5, 10], default=10)
     p.add_argument("--continue-interrupted", action="store_true")
+    p.add_argument(
+        "--max-new-cells",
+        type=int,
+        help="pause before the next unrecorded cell after completing this many (exit 3)",
+    )
     p.add_argument(
         "--gazebo-after-notice",
         "--authorized-cloud-origin",

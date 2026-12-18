@@ -271,3 +271,48 @@ def test_cell_metadata_and_root_contract_without_launch(matrix_fixture, tmp_path
     header["occlusion_view"] = "hide_target"
     with pytest.raises(ValueError, match="matching batch"):
         check("initial", cell.base, cell.episodes)
+
+
+def test_cloud_budget_pause_preserves_order_and_requires_complete_index(
+    matrix_fixture, tmp_path, monkeypatch
+):
+    folder, _, cfg, expected, table, compact = matrix_fixture
+    monkeypatch.setattr(matrix, "check_manifest", lambda *_: table)
+    plan = list(matrix.cells(cfg, "planar"))
+    order = []
+    reviewed = []
+
+    def decide(path, cell, *unused):
+        order.append(cell)
+        return []
+
+    def inspect(path, cell, *unused):
+        assert (path / "result.json").exists()
+        reviewed.append(cell)
+        return []
+
+    monkeypatch.setattr(matrix, "first_valid", decide)
+    monkeypatch.setattr(matrix, "check_cell", inspect)
+    monkeypatch.setattr(matrix, "execute", lambda *_: pytest.fail("no worker"))
+    dest = tmp_path / "batch"
+    args = SimpleNamespace(
+        engine="planar",
+        actors=folder,
+        out=dest,
+        expected=expected,
+        compact=compact,
+        policy_cpu=None,
+        max_new_cells=0,
+    )
+    with pytest.raises(ValueError, match="at least one"):
+        matrix.run(args)
+    args.max_new_cells = 1
+    assert matrix.run(args) == 3
+    assert reviewed == order == plan[:1]
+    assert not (dest / "index.json").exists()
+    args.max_new_cells = len(plan) - 1
+    assert matrix.run(args) == 0
+    assert len(json.loads((dest / "index.json").read_text())["results"]) == len(plan)
+    assert order == plan and reviewed == plan[:1] + plan
+    assert matrix.run(args) == 0
+    assert order == plan

@@ -100,8 +100,47 @@ def compare_export(circuit, runtime):
     return dict(steps=32, reset_step=16, missing_wind_steps=16, exact=True)
 
 
-def exported(root, circuit, record, models, weights):
-    completed(record)
+def fixed_verified(circuit, record, models, weights, main=None):
+    """Check the registered conflict endpoint independently of the legacy export path."""
+    from scripts.v3.fixed_train import audit_ppo
+
+    identity = record["identity"]
+    variant, seed = circuit.policy.variant, circuit.policy.config.init_seed
+    if (
+        variant not in PRIMARY
+        or (variant == "VO2") != (main is None)
+        or identity["variant"] != variant
+        or identity["seed"] != seed
+        or identity.get("config", {}).get("wave2", {}).get("arm") != "conflict"
+    ):
+        raise ValueError("need a registered conflict endpoint and its correct primary reference")
+    check_training_endpoint(record)
+    if record != audit_ppo(weights, models, variant, seed, 306):
+        raise ValueError("checkpoint and model card disagree")
+    if main is not None:
+        primary = audit_ppo(main, models, "VO2", seed, 306)
+        match = dict(
+            checkpoint=primary["checkpoint"],
+            vectors=primary["vectors"],
+            model_card=file_sha256(main / "model_card.json"),
+        )
+        if identity.get("matched_main") != match:
+            raise ValueError("wrong matched main for this modality")
+    if (
+        fingerprint(changes(circuit.policy)) != record["dynamics"]
+        or circuit.initial_frozen != frozen_fingerprint(circuit.policy)
+        or circuit.parent_digest != identity["parent"]
+    ):
+        raise ValueError("export circuit differs from training evidence")
+
+
+def exported(root, circuit, record, models, weights, *, fixed=False, main=None):
+    if fixed:
+        fixed_verified(circuit, record, models, weights, main)
+    else:
+        if main is not None:
+            raise ValueError("a paired main requires the registered export path")
+        completed(record)
     p = circuit.policy
     seed, parent = p.config.init_seed, p.variant
     src = Path(models) / parent / f"seed_{seed}" / "stage2/final"
@@ -151,20 +190,25 @@ def export(args):
     with NarrowInference(args.narrow) if args.narrow else nullcontext():
         c = load_circuit(args.models, REGISTRY, args.parent, args.seed)
         info = restore_vectors(c, args.vectors)
-        verify_endpoint(args.vectors, info)
+        fixed = getattr(args, "fixed_conflict", False)
+        main = getattr(args, "match_main", None)
+        if not fixed:
+            verify_endpoint(args.vectors, info)
         reference = audit(c)
         rest = quiet(c)
         if not rest["eligible"]:
             raise ValueError("quiet-state test failed")
         with tempfile.TemporaryDirectory(dir=args.out.parent) as tmp:
             root = Path(tmp) / "circuit"
-            exported(root, c, info, args.models, args.vectors)
+            exported(root, c, info, args.models, args.vectors, fixed=fixed, main=main)
             runtime, contract, card = load_bundle(root, offline=True)
             if contract.sha256() != c.contract.sha256() or audit(runtime.circuit) != reference:
                 raise ValueError("export audit changed")
             verification = compare_export(c, runtime)
             report = dict(
-                purpose="offline development verification",
+                purpose="fixed conflict reload" if fixed else "offline development verification",
+                checkpoint=info["checkpoint"],
+                matched_main=info["identity"].get("matched_main"),
                 deployment_registered=False,
                 revision=args.revision,
                 bundle=file_sha256(root / "SHA256SUMS"),
@@ -184,6 +228,8 @@ if __name__ == "__main__":
         parser.add_argument("--" + k, type=Path, required=True)
     parser.add_argument("--revision", required=True)
     parser.add_argument("--narrow", type=Path)
+    parser.add_argument("--fixed-conflict", action="store_true")
+    parser.add_argument("--match-main", type=Path)
     parser.add_argument("--parent", choices=PRIMARY, default="VO2")
     parser.add_argument("--seed", type=int, default=1)
     export(parser.parse_args())

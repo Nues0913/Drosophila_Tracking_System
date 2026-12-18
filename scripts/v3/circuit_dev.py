@@ -23,7 +23,7 @@ from scripts.v3.circuit_io import write_new
 from scripts.v3.circuit_world import evaluate, settings
 
 
-def arguments():
+def arguments(argv=None):
     cfg, _ = settings()
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--models", type=Path, required=True)
@@ -64,11 +64,11 @@ def arguments():
     )
     evaluation.add_argument("--episodes", type=int, required=True)
     evaluation.add_argument("--trace", action="store_true")
-    return p.parse_args()
+    return p.parse_args(argv)
 
 
-def main():
-    args = arguments()
+def main(argv=None):
+    args = arguments(argv)
     disable_tf32()
     if len(args.revision) != 40 or set(args.revision) - set("0123456789abcdef"):
         raise ValueError("use the full snapshot SHA")

@@ -256,9 +256,9 @@ def command(args, cfg, cell, folder, base, n):
 
 
 def check_external(args, *, boot_id=Path("/proc/sys/kernel/random/boot_id")):
-    """Require a fresh operator decision and a different Linux boot for formal Gazebo.
+    """Require an authorized external host and a different Linux boot for formal Gazebo.
 
-    The flag is an operator attestation, not an automated notification. Neither
+    The operator supplies the local boot digest for this invocation. Neither
     the operator host nor any permission is saved to the reusable matrix header.
     """
     origin = getattr(args, "gazebo_after_notice", None)
@@ -269,8 +269,8 @@ def check_external(args, *, boot_id=Path("/proc/sys/kernel/random/boot_id")):
         return
     if not origin or not re.fullmatch("[0-9a-f]{64}", origin):
         raise PermissionError(
-            "Notify the user and wait for their external host for this Gazebo run. "
-            "Only then supply --gazebo-after-notice with the local controller boot digest."
+            "Notify the user if this external host lacks authorization. Supply the local "
+            "controller boot digest for the authorized host with --authorized-cloud-origin."
         )
     actual = sha256(boot_id)
     if actual == origin:
@@ -280,14 +280,14 @@ def check_external(args, *, boot_id=Path("/proc/sys/kernel/random/boot_id")):
 
 
 def require_retry_notice(args, cell, attempt):
-    """A valid result is never retried. Pause even for an eligible infrastructure retry."""
+    """Require a named infrastructure retry. Never repeat valid results."""
     if args.engine != "gazebo" or attempt == "initial":
         return
     key = str(cell.path / attempt)
     if getattr(args, "gazebo_retry", None) != key:
         raise PermissionError(
-            f"Gazebo retry pending for {key}. Notify the user again, wait for their "
-            "host, then explicitly name this single attempt with --gazebo-retry."
+            f"Gazebo retry pending for {key}. Check host authorization and name "
+            "this single infrastructure attempt with --gazebo-retry."
         )
 
 
@@ -464,12 +464,13 @@ if __name__ == "__main__":
     p.add_argument("--continue-interrupted", action="store_true")
     p.add_argument(
         "--gazebo-after-notice",
+        "--authorized-cloud-origin",
         metavar="LOCAL_BOOT_SHA256",
-        help=("after a new notice and a user-selected host, supply the local boot digest"),
+        help="local controller boot digest for this user-authorized external host",
     )
     p.add_argument(
         "--gazebo-retry",
         metavar="CELL/RETRY",
-        help="only after a separate user notification for this exact infrastructure retry",
+        help="name one permitted infrastructure retry on the authorized host",
     )
     raise SystemExit(run(p.parse_args()))

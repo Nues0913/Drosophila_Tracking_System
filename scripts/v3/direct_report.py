@@ -1,4 +1,4 @@
-"""Independently replay E1 training decisions and score the unmodified dev grids."""
+"""Replay a registered whole-episode experiment and score the unmodified dev grids."""
 
 import argparse
 import tempfile
@@ -25,16 +25,27 @@ from scripts.v3.step2_report import (
 )
 from scripts.v3.wave2_report import SEED
 
-PAIRS = (("vo2", ("conflict", "direct")), ("conflict", ("direct",)))
+
+def _study(key):
+    if key == "E1":
+        return (MODELS, PANELS, HOLDOUT, SNAPSHOTS, STEPS, Basis, verified, endpoint)
+    if key == "E2":
+        from flytrack_v3.response_search import SAVES
+
+        from scripts.v3 import response_eval as e
+
+        return (e.MODELS, e.PANELS, e.HOLDOUT, SAVES, e.STEPS, e.Policies, e.verified, e.endpoint)
+    raise ValueError("unknown experiment")
 
 
 def revision(root):
     return (root / "revision").read_text().strip()
 
 
-def extract(root, step, path):
-    require(step in SNAPSHOTS, "invalid generation")
-    packet, receipt = verify_receipt(root, "direct-" + str(step))
+def extract(root, step, path, *, study="E1"):
+    models, _, _, snapshots, *_ = _study(study)
+    require(step in snapshots, "invalid generation")
+    packet, receipt = verify_receipt(root, models[-1] + "-" + str(step))
     with zipfile.ZipFile(packet) as z:
         names = {"model_card.json", "vectors.pt", "checkpoint.pt"}
         require(
@@ -52,17 +63,19 @@ def extract(root, step, path):
 
 
 @torch.no_grad()
-def training(root, out, until):
+def training(root, out, until, *, study="E1"):
+    _, _, _, snapshots, _, factory, validate, _ = _study(study)
+    require(until in (20, snapshots[-1]), "unregistered stop")
     c = model_for(root)
-    basis = Basis(c, root / "inputs", revision(root))
+    basis = factory(c, root / "inputs", revision(root))
     history = []
     steps = {}
-    for step in SNAPSHOTS:
+    for step in snapshots:
         if step > until:
             break
         with tempfile.TemporaryDirectory() as d:
-            extract(root, step, Path(d))
-            search, ledger, card = verified(c, basis, Path(d), step)
+            extract(root, step, Path(d), study=study)
+            search, ledger, card = validate(c, basis, Path(d), step)
         for row, old in zip(ledger[: len(history)], history, strict=True):
             require(
                 row.keys() == old.keys()
@@ -91,51 +104,56 @@ def training(root, out, until):
             steps=steps,
             identity=basis.identity,
             seconds=[r["seconds"] for r in history],
-            trajectory=search.decisions,
+            trajectory=search.decisions if study == "E1" else search,
         ),
     )
 
 
 @torch.no_grad()
-def evaluate(root, out, arm):
+def evaluate(root, out, arm, *, study="E1"):
+    models, panels, _, _, total, _, _, load = _study(study)
+    require(arm in models, "unregistered model")
     c = model_for(root)
     rev = revision(root)
     with tempfile.TemporaryDirectory() as d:
         folder = None
-        if arm == "direct":
+        if arm == models[-1]:
             folder = Path(d)
-            extract(root, STEPS, folder)
-        card = endpoint(c, root / "inputs", rev, arm, folder)
+            extract(root, total, folder, study=study)
+        card = load(c, root / "inputs", rev, arm, folder)
     identity = (
         (c.initial_dynamics, None, None)
         if card is None
         else (card["dynamics"], card["checkpoint"], card["vectors"])
     )
     return measure_packet(
-        root, out, arm, rev, c, identity, PANELS, details=detail, performance_only=True
+        root, out, arm, rev, c, identity, panels, details=detail, performance_only=True
     )
 
 
-def decision(root, out):
-    compare_models(root, out, MODELS, PANELS, PAIRS, seed=SEED)
+def decision(root, out, *, study="E1"):
+    models, panels, holdout, _, total, *_ = _study(study)
+    pairs = (("vo2", models[1:]), ("conflict", (models[-1],)))
+
+    compare_models(root, out, models, panels, pairs, seed=SEED)
     index = read(out / "comparisons.json")
-    proof = read(out / f"training-{STEPS}.json")
+    proof = read(out / f"training-{total}.json")
     data = {}
-    for arm in MODELS:
+    for arm in models:
         f = out / arm / "model.json"
         require(index["models"][arm] == file_sha256(f), "unverified model")
         model = read(f)
-        if arm == "direct":
+        if arm == models[-1]:
             require(
-                model["dynamics"] == proof["steps"][str(STEPS)]["dynamics"], "changed final weights"
+                model["dynamics"] == proof["steps"][str(total)]["dynamics"], "changed final weights"
             )
         data[arm] = model["episodes"]
     results = {}
-    for arm in MODELS:
+    for arm in models:
         rows = data[arm]
         fixed, counts = fixed_controls(rows["1000"])
         entry = results[arm] = dict(counts=counts, kinematics={}, transitions={})
-        for off, panel in PANELS.items():
+        for off, panel in panels.items():
             z = entry["kinematics"][str(off)] = {}
             for world in sorted({w for w, _ in panel}):
                 h = [
@@ -145,7 +163,7 @@ def decision(root, out):
                 ]
                 require(len(h) == 128, "incomplete hidden evaluation")
                 z[world] = {k: kinematics(h, k) for k in ("near", "chase")}
-        for other in MODELS[: MODELS.index(arm)]:
+        for other in models[: models.index(arm)]:
             key = other + "-to-" + arm
             file = out / "pairs" / (key + ".json")
             require(index["comparisons"][key]["sha256"] == file_sha256(file), "unbound pair")
@@ -166,19 +184,21 @@ def decision(root, out):
                     w: transition(data[other][str(off)], rows[str(off)], w)
                     for w in sorted({w for w, _ in panel})
                 }
-                for off, panel in PANELS.items()
+                for off, panel in panels.items()
             }
-    candidate = results["direct"]
-    h = candidate["transitions"]["conflict"][str(HOLDOUT)]["wind"]
+    candidate = results[models[-1]]
+    h = candidate["transitions"]["conflict"][str(holdout)]["wind"]
 
     def contacts(name):
         return sum(
             r["collision"]
-            for r in data[name][str(HOLDOUT)]
+            for r in data[name][str(holdout)]
             if r["scenario"] == "occlusion" and r["world"] == "wind"
         )
 
-    candidate["replicated"] = h["gained"] > h["lost"] and contacts("direct") <= contacts("conflict")
+    candidate["replicated"] = h["gained"] > h["lost"] and contacts(models[-1]) <= contacts(
+        "conflict"
+    )
     recommend = (
         candidate["passed"] and candidate["retention"]["eligible"] and candidate["replicated"]
     )
@@ -188,10 +208,10 @@ def decision(root, out):
             revision=revision(root),
             results=results,
             comparisons=file_sha256(out / "comparisons.json"),
-            training=file_sha256(out / f"training-{STEPS}.json"),
+            training=file_sha256(out / f"training-{total}.json"),
             old_controls=["vo2", "conflict"],
-            holdout=HOLDOUT,
-            proposal="direct" if recommend else None,
+            holdout=holdout,
+            proposal=models[-1] if recommend else None,
             eligible_for_deployment=False,
         ),
     )
@@ -201,13 +221,19 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--root", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
-    ap.add_argument("mode", choices=("warm", "training", "decision", *MODELS))
+    ap.add_argument("--study", choices=("E1", "E2"), default="E1")
+    ap.add_argument("mode", choices=("warm", "training", "decision", *MODELS, "response"))
     args = ap.parse_args()
     torch.set_num_threads(1)
     if args.mode in ("warm", "training"):
-        digest = training(args.root, args.out, 20 if args.mode == "warm" else STEPS)
+        digest = training(
+            args.root,
+            args.out,
+            20 if args.mode == "warm" else _study(args.study)[4],
+            study=args.study,
+        )
     elif args.mode == "decision":
-        digest = decision(args.root, args.out)
+        digest = decision(args.root, args.out, study=args.study)
     else:
-        digest = evaluate(args.root, args.out, args.mode)
+        digest = evaluate(args.root, args.out, args.mode, study=args.study)
     print("VERIFIED", args.mode, digest)

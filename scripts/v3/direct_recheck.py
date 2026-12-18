@@ -18,6 +18,14 @@ CASES = ("normal", "occlusion", "noise", "conflict")
 MODELS = ("vo2", "conflict", "direct")
 
 
+def design(study):
+    if study == "E1":
+        return MODELS, OFFSETS, 30
+    if study == "E2":
+        return ("vo2", "conflict", "response"), (*OFFSETS, 93700), 34
+    raise ValueError("unknown study")
+
+
 def require(ok, key):
     if not ok:
         raise ValueError(key)
@@ -28,7 +36,9 @@ def digest(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-def replay(root, name):
+def replay(root, name, *, study="E1"):
+    models, offsets, _ = design(study)
+    require(name in models, "unexpected model")
     record = json.loads((root / f"receipts/raw/{name}-eval.zip.json").read_text())
     archive = root / f"raw/{name}-eval.zip"
     require(
@@ -41,7 +51,7 @@ def replay(root, name):
     result = {}
     cells = {
         f"{off}-{w}-{m}"
-        for off in OFFSETS
+        for off in offsets
         for w in WORLDS
         if w == "wind" or off != 25000
         for m in MOTIONS
@@ -60,7 +70,7 @@ def replay(root, name):
             and set(header["cells"]) == cells,
             "incomplete comparison",
         )
-        for offset in OFFSETS:
+        for offset in offsets:
             for world in ("wind",) if offset == 25000 else WORLDS:
                 for motion in MOTIONS:
                     block = f"{offset}-{world}-{motion}"
@@ -189,23 +199,24 @@ def panel(d, off):
     return {k[1:]: v for k, v in d.items() if k[0] == off}
 
 
-def verify(root, decision):
+def verify(root, decision, *, study="E1"):
+    models, offsets, ncells = design(study)
     require(
         decision["revision"] == (root / "revision").read_text().strip()
-        and decision["holdout"] == OFFSETS[-1],
+        and decision["holdout"] == offsets[-1],
         "wrong trial identity",
     )
     values = {}
     controls = []
-    for k in MODELS:
-        values[k], h = replay(root, k)
+    for k in models:
+        values[k], h = replay(root, k, study=study)
         receipt = json.loads((root / f"receipts/raw/{k}-eval.zip.json").read_text())
         controls.append((h["device"], h["torch"], h["inputs"]["frozen"], receipt["session"]))
-        require(len(values[k]) == 7680, "wrong E1 episode count")
+        require(len(values[k]) == 256 * ncells, "wrong episode count")
     require(len(set(controls)) == 1, "unmatched operator or hardware")
     require(all(d.keys() == values["vo2"].keys() for d in values.values()), "nonidentical roster")
     results = {}
-    for name in MODELS[1:]:
+    for name in models[1:]:
         gates, retention = recount(panel(values["vo2"], 1000), panel(values[name], 1000))
         ref = decision["results"][name]
         require(
@@ -217,7 +228,7 @@ def verify(root, decision):
         )
         results[name] = dict(six=gates, retention=retention)
     allrows = {}
-    for off in OFFSETS:
+    for off in offsets:
         allrows[off] = {}
         for world in ("wind",) if off == 25000 else WORLDS:
             sample = {
@@ -246,32 +257,32 @@ def verify(root, decision):
                     lost=lost,
                     total_hits=sum(v[3] for v in d.values()),
                 )
-                if name == "direct":
+                if name == models[-1]:
                     q = decision["results"][name]["transitions"]["conflict"][str(off)][world]
                     require(
                         q["gained"] == gained and q["lost"] == lost, "lost or gained disagreement"
                     )
             allrows[off][world] = hidden
-    fresh = allrows[92400]["wind"]
+    fresh = allrows[offsets[-1]]["wind"]
     better = (
-        fresh["direct"]["success"] > fresh["conflict"]["success"]
-        and fresh["direct"]["collision"] <= fresh["conflict"]["collision"]
+        fresh[models[-1]]["success"] > fresh["conflict"]["success"]
+        and fresh[models[-1]]["collision"] <= fresh["conflict"]["collision"]
     )
-    direct = results["direct"]
+    direct = results[models[-1]]
     proposal = (
-        "direct"
+        models[-1]
         if better and all(direct["six"].values()) and all(direct["retention"].values())
         else None
     )
     require(
         proposal == decision["proposal"]
-        and better == decision["results"]["direct"]["replicated"]
+        and better == decision["results"][models[-1]]["replicated"]
         and not decision["eligible_for_deployment"],
         "unverified recommendation",
     )
     return dict(
-        episodes=23040,
-        cells=90,
+        episodes=256 * 3 * ncells,
+        cells=3 * ncells,
         checks=results,
         proposal=proposal,
         independent=better,
@@ -284,8 +295,9 @@ if __name__ == "__main__":
     cli.add_argument("root", type=Path)
     cli.add_argument("decision", type=Path)
     cli.add_argument("output", type=Path)
+    cli.add_argument("--study", choices=("E1", "E2"), default="E1")
     args = cli.parse_args()
-    proof = verify(args.root, json.loads(args.decision.read_text()))
+    proof = verify(args.root, json.loads(args.decision.read_text()), study=args.study)
     with args.output.open("x") as f:
         json.dump(proof, f, indent=2, sort_keys=True)
     print("VERIFIED", proof["episodes"], proof["cells"], proof["proposal"])

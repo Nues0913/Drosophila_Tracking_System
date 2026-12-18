@@ -119,7 +119,9 @@ def render(root, folder, *, preview=False):
             "decision mismatch",
         )
     require(
-        (arms == ["vo2", "conflict", "direct"] and off == 92400) or preview,
+        (arms == ["vo2", "conflict", "direct"] and off == 92400)
+        or (arms == ["vo2", "conflict", "response"] and off == 93700)
+        or preview,
         "unregistered comparison",
     )
     versions = {q["revision"] for q in models}
@@ -140,6 +142,12 @@ def render(root, folder, *, preview=False):
     )
     template = Path(__file__).with_name("direct_summary.html").read_text()
     require(template.count("__DATA__") == 1, "broken template")
+    if arms[-1] == "response":
+        template = (
+            template.replace("&nbsp; E1</span>", "&nbsp; E2</span>")
+            .replace("整回合搜尋", "感測反應校準")
+            .replace("搜尋終點", "校準終點")
+        )
     page = template.replace("__DATA__", text)
     require("https://" not in page and "http://" not in page, "external asset")
     with (folder / "index.html").open("x") as f:

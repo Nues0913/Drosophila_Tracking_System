@@ -94,7 +94,7 @@ finally:
             steps=progress["environment_steps"],
             seconds=seconds,
             peak_mib=read(peak)["peak_mib"],
-            checkpoint=file_sha256(root / "checkpoint.pt"),
+            checkpoint=file_sha256(root / "training_checkpoint.pt"),
         )
         rows.append(row)
         write_new(out / f"timing-{updates}.json", row)
@@ -126,7 +126,7 @@ def bench_v2(out, init):
         steps_per_s=run.env_steps / elapsed,
         peak_mib=torch.cuda.max_memory_allocated() / 2**20,
         seed=1,
-        checkpoint=file_sha256(root / "checkpoint.pt"),
+        checkpoint=file_sha256(run.checkpoint_path()),
         config=run.config_sha256,
         init=run.init_sha256,
     )

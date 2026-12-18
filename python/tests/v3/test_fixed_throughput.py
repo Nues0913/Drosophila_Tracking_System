@@ -1,8 +1,13 @@
 """Reject mismatched device, timing intervals and PPO configurations."""
 
 from copy import deepcopy
+from pathlib import Path
+from types import SimpleNamespace
 
+import numpy as np
 import pytest
+import yaml
+from flytrack_train.recovery import Recovery
 
 from scripts.v3 import fixed_throughput as target
 
@@ -18,6 +23,27 @@ def test_complete_runs_have_their_own_formal_batches(tmp_path):
     assert args.updates == 306 and args.every == 96 and args.until is None
     assert args.resume == tmp_path / "ppo" / "288"
     assert args.envs == 256 and args.wave2 == "conflict"
+
+
+def test_v1_timing_reads_the_checkpoint_written_by_the_original_trainer(tmp_path, monkeypatch):
+    digests = []
+
+    def simulate(args, *, check, cwd):
+        assert check and cwd == target.ROOT
+        cfg = yaml.safe_load(Path(args[args.index("--config") + 1]).read_text())
+        steps = cfg["train"]["total_steps"]
+        recovery = Recovery(Path(cfg["output"]), {}, "ppo", 0)
+        recovery.save(np.random.default_rng(0), environment_steps=steps)
+        recovery.progress(force=True, phase="complete", environment_steps=steps)
+        digests.append(target.file_sha256(recovery.path))
+        target.write_new(Path(args[3]), {"peak_mib": 512})
+
+    monkeypatch.setattr(target, "subprocess", SimpleNamespace(run=simulate))
+    monkeypatch.setattr(target, "time", SimpleNamespace(monotonic=iter((0, 2, 3, 9)).__next__))
+    result = target.bench_v1(tmp_path)
+    assert len(digests) == 2
+    assert [row["checkpoint"] for row in result["samples"]] == digests
+    assert result["steps_per_s"] == 2048
 
 
 def timings():

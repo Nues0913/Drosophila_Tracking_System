@@ -136,7 +136,7 @@ def test_occlusion_guidance_changes_one_loss_coefficient_only():
         ("applied_ratio", True),
         ("speed_control", ("a", "b")),
         ("parent", "RW2"),
-        ("seed", 2),
+        ("seed", 6),
         ("approach_cost", True),
         ("chemical_factor", 3),
         ("max_delta", 0.75),

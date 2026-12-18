@@ -40,12 +40,18 @@ from scripts.v3.circuit_stability import quiet
 
 def completed(record):
     """Partial PPO snapshots are restart points only, including critic warmup."""
+    if record["identity"].get("algorithm") != "circuit-recurrent-ppo":
+        raise ValueError("incomplete or unverified PPO actor")
+    check_training_endpoint(record)
+
+
+def check_training_endpoint(record):
+    """Shared receipt checks only. Matching a training budget does not grant export."""
     identity = record["identity"]
     if not record["audit"].get("neutral", {}).get("eligible"):
         raise ValueError("missing signed 64-second resting-state evidence")
     if (
-        identity.get("algorithm") != "circuit-recurrent-ppo"
-        or record.get("step") != 306
+        record.get("step") != 306
         or record.get("env_steps") != 256 * 4 * 32 * 306
         or identity["config"].get("total_env_steps") != record["env_steps"]
         or record["audit"]["neutral"].get("dynamics") != record["dynamics"]

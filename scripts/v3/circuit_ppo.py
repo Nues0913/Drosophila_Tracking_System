@@ -74,6 +74,7 @@ SPEED_STUDY = "circuit-ppo-speed-comparison"
 SPEED_GROUP = "readout.speed_weight"
 CONFIG = CONFIG_DIR / "ppo.yaml"
 RECIPE = CONFIG_DIR / "a3_v15.yaml"
+PAIRED_CONFLICT = "conflict-per-parent-d3-v1"
 
 
 def parameters(envs, updates, epochs=4, minibatches=8, actor_lr=3e-4):
@@ -214,6 +215,36 @@ def step_count(optimizer):
     return values.pop()
 
 
+def _a3(base):
+    return dict(base, occlusion_speed=dict(base["occlusion_speed"], coef=0.10))
+
+
+def _paired_conflict(base):
+    """Use the Wave 2 loss, with the D3 origin bound by each parent's Stage 1 receipt."""
+    cfg = ppo_wave2.configure(base, "conflict")
+    # The old start is the *pilot's* checkpoint, not a shared weight initialization.
+    del cfg["wave2"]["start"]
+    cfg["wave2"]["registration"] = PAIRED_CONFLICT
+    return cfg
+
+
+def _per_parent(cfg):
+    return cfg.get("wave2", {}).get("registration") == PAIRED_CONFLICT
+
+
+def _is_a3(cfg):
+    return (
+        not {"wave1", "wave2", "step2"}.intersection(cfg) and cfg["occlusion_speed"]["coef"] == 0.10
+    )
+
+
+def _expect_recipe(args, actual):
+    """An explicitly named candidate cannot silently fall back to the baseline."""
+    expected = getattr(args, "expect_recipe", None)
+    if expected is not None and expected != actual:
+        raise ValueError("PPO settings do not match the requested recipe")
+
+
 def check_history(history, cfg, step):
     if len(history) != step or not 1 <= step <= cfg["updates"]:
         raise ValueError("inconsistent PPO history length")
@@ -228,8 +259,11 @@ def check_history(history, cfg, step):
     elif "bias3" in cfg:
         if cfg != ppo_bias3.configure(parameters(256, 306), final):
             raise ValueError("noncanonical final bias configuration")
-    elif "wave2" in cfg and cfg != ppo_wave2.configure(parameters(256, 306), second):
-        raise ValueError("noncanonical Wave 2 configuration")
+    elif "wave2" in cfg:
+        base = parameters(256, 306)
+        expected = _paired_conflict(base) if _per_parent(cfg) else ppo_wave2.configure(base, second)
+        if cfg != expected:
+            raise ValueError("noncanonical Wave 2 configuration")
     treatment = ppo_guidance.check_guidance(cfg, parameters(256, 306)) if "step2" in cfg else None
     shaped = "approach_cost" in cfg
     if shaped and cfg["approach_cost"] != approach_spec():
@@ -292,6 +326,65 @@ def check_history(history, cfg, step):
         critic += epochs * local["minibatches"]
         actor += epochs * local["minibatches"] * int(plan.actor_on)
     return actor, critic
+
+
+def _verify_pair_identity(identity):
+    """Only A-3 and conflict can use the five-seed matching path, after qualification."""
+    cfg = identity["config"]
+    parent, seed = identity["variant"], identity["seed"]
+    if parent not in ("VO2", *STRUCTURAL) or type(seed) is not int or seed not in range(1, 6):
+        raise ValueError("unqualified paired PPO parent or seed")
+    structural = parent in STRUCTURAL
+    expected_seed = 1_240_000_000 + seed * 100_000
+    students = identity["retention"]["training"]["students"]
+    original = students[0]["identity"]["original"]
+    anchor = anchor_identity(
+        "structural-parent" if structural else "vo2", parent, original, identity["original"]
+    )
+    base = parameters(256, 306)
+    conflict = "wave2" in cfg
+    if conflict and parent == "VO2" and seed == 1:
+        if (
+            students[-1]["checkpoint"] != ppo_wave.START
+            or identity["original"] != ppo_wave.DYNAMICS
+        ):
+            raise ValueError("wrong clean D3 start for the pilot")
+        expected = ppo_wave2.configure(base, "conflict")
+    elif conflict:
+        expected = _paired_conflict(base)
+    else:
+        expected = _a3(base)
+    if (
+        cfg != expected
+        or identity["algorithm"] != (ppo_wave2.ALGORITHM if conflict else ALGORITHM)
+        or identity["collection_seed"] != expected_seed
+        or identity["kl_reference"] != anchor
+        or identity["circuit_limits"]
+        != asdict(
+            Fit(
+                seed=expected_seed,
+                lr=3e-4,
+                chemical_factor=1,
+                tau_factor=1,
+                max_delta=0.25,
+                pair_weight=0,
+            )
+        )
+        or identity["recipe_sha256"] != [file_sha256(CONFIG), file_sha256(RECIPE)]
+        or structural != ("matched_main" in identity)
+    ):
+        raise ValueError("invalid paired PPO recipe, parent, seed or budget")
+    if structural:
+        link = identity["matched_main"]
+        if (
+            not isinstance(link, dict)
+            or set(link) != {"model_card", "vectors", "checkpoint"}
+            or not all(
+                isinstance(x, str) and len(x) == 64 and not set(x) - set("0123456789abcdef")
+                for x in link.values()
+            )
+        ):
+            raise ValueError("missing paired VO2 endpoint hashes")
 
 
 def verify_checkpoint(saved, record, identity):
@@ -359,7 +452,7 @@ def verify_checkpoint(saved, record, identity):
         ):
             raise ValueError("changed frozen endpoint")
     if wave != (identity["algorithm"] == ppo_wave.ALGORITHM) or (
-        (wave or second)
+        (wave or (second and not _per_parent(cfg)))
         and (
             identity["original"] != ppo_wave.DYNAMICS
             or identity["kl_reference"]
@@ -372,13 +465,15 @@ def verify_checkpoint(saved, record, identity):
         raise ValueError("unregistered Wave 1 provenance")
     if identity["variant"] in ("VO2", *STRUCTURAL):
         verify_qualification(identity)
+    if _per_parent(cfg) or cfg.get("wave2", {}).get("arm") == "conflict" or _is_a3(cfg):
+        _verify_pair_identity(identity)
     if (
         "checkpoint_approx_kl" not in record["last_update"]
         or record["last_update"].get("checkpoint_kl_samples")
         != cfg["rows"] * ppo_wave.update_config(cfg, step - 1)["rollout_steps"]
     ):
         raise ValueError("missing final-policy KL")
-    if ("step2" in cfg or wave or second) and (
+    if ("step2" in cfg or wave or (second and not _per_parent(cfg))) and (
         speed
         or identity["variant"] != "VO2"
         or identity["seed"] != 1
@@ -690,6 +785,7 @@ def configure_reward(cfg, args):
     second = getattr(args, "wave2", None)
     final = getattr(args, "bias3", None)
     recovery = getattr(args, "recovery", None)
+    _expect_recipe(args, "a3" if guided else "conflict" if second == "conflict" else None)
     if sum(k is not None for k in (wave, second, final, recovery)) > 1:
         raise ValueError("mixed waves")
     if (getattr(args, "bias3_reference", None) is not None) != (final in ("protect", "combine")):
@@ -697,7 +793,7 @@ def configure_reward(cfg, args):
     if any(k is not None for k in (wave, second, final, recovery)):
         if (
             args.parent != "VO2"
-            or args.seed != 1
+            or (args.seed != 1 and second != "conflict")
             or args.anchor != "vo2"
             or any(
                 (
@@ -719,6 +815,8 @@ def configure_reward(cfg, args):
         if final is not None:
             return ppo_bias3.configure(cfg, final)
         if second is not None:
+            if second == "conflict" and args.seed != 1:
+                return _paired_conflict(cfg)
             return ppo_wave2.configure(cfg, second)
         return ppo_wave.configure(cfg, wave)
     if not args.approach_cost and not applied and not scaled and not guided and step2 is None:
@@ -736,9 +834,13 @@ def configure_reward(cfg, args):
         raise ValueError("choose one comparison on the matched fixed-readout VO2 recipe")
     if guided or step2 is not None:
         speed = cfg["occlusion_speed"]
-        if args.seed != 1 or speed["coef"] != 0.02 or speed["trains_readout"]:
-            raise ValueError("speed guidance requires the registered seed-1 speed objective")
-        result = dict(cfg, occlusion_speed=dict(speed, coef=0.10))
+        if (
+            (step2 is not None and args.seed != 1)
+            or speed["coef"] != 0.02
+            or speed["trains_readout"]
+        ):
+            raise ValueError("unregistered speed guidance or Step 2 seed")
+        result = _a3(cfg)
         if step2 is not None:
             result["step2"] = ppo_guidance.recipe(step2)
             ppo_guidance.check_guidance(result, cfg)
@@ -752,32 +854,42 @@ def configure_reward(cfg, args):
 
 def structural_recipe(cfg, args, main):
     """Copy just the training recipe, never VO2 weights, into the structural run."""
-    from scripts.v3.circuit_export import completed
+    from scripts.v3.circuit_export import check_training_endpoint
 
-    completed(main)
+    check_training_endpoint(main)
     source = main["identity"]
-    matched = dict(cfg)
-    if "approach_cost" in source["config"]:
-        matched["approach_cost"] = approach_spec()
-    if "applied_ratio" in source["config"]:
-        matched["applied_ratio"] = applied_spec()
+    main_cfg = source["config"]
+    conflict = main_cfg.get("wave2", {}).get("arm") == "conflict"
+    guided = main_cfg == _a3(cfg)
+    _expect_recipe(args, "a3" if guided else "conflict" if conflict else None)
+    if conflict or guided:
+        _verify_pair_identity(source)
+        matched = _paired_conflict(cfg) if conflict else _a3(cfg)
+    else:
+        matched = dict(cfg)
+        if "approach_cost" in main_cfg:
+            matched["approach_cost"] = approach_spec()
+        if "applied_ratio" in main_cfg:
+            matched["applied_ratio"] = applied_spec()
     if (
         args.parent not in STRUCTURAL
+        or type(args.seed) is not int
+        or args.seed not in range(1, 6)
         or args.anchor != "structural-parent"
         or args.speed_control is not None
         or (args.approach_cost and "approach_cost" not in matched)
         or (getattr(args, "applied_ratio", False) and "applied_ratio" not in matched)
         or ("approach_cost" in matched and "applied_ratio" in matched)
         or source["study"] != "circuit-development"
-        or source["algorithm"] != ALGORITHM
+        or source["algorithm"] != (ppo_wave2.ALGORITHM if conflict else ALGORITHM)
         or source["variant"] != "VO2"
         or source["seed"] != args.seed
         or source["kl_reference"]["mode"] != "vo2"
         or not source["retention"]["gate"]["eligible"]
         or cfg != parameters(256, 306)
-        or source["config"] != matched
+        or (not conflict and main_cfg != matched)
         or main["env_steps"] != matched["total_env_steps"]
-        or (args.offset, args.every) != (0, 48)
+        or (args.offset, args.every) != (0, 96 if conflict else 48)
         or source["collection_seed"] != 1_240_000_000 + args.seed * 100_000
         or source["recipe_sha256"] != [file_sha256(CONFIG), file_sha256(RECIPE)]
         or source["circuit_limits"]
@@ -841,8 +953,10 @@ def run(args):
         raise ValueError("invalid stop point")
     cadence = args.every
     second = cfg.get("wave2", {}).get("arm")
-    if second and ((not args.resume and budget != 20) or (args.resume and budget != 306)):
-        raise ValueError("Wave 2 requires verified u20 then resume to 306")
+    if (second or _is_a3(cfg)) and (
+        (not args.resume and budget != 20) or (args.resume and budget != 306)
+    ):
+        raise ValueError("paired PPO requires verified u20 then resume to 306")
     if "wave1" in cfg:
         if budget not in (20, 96, 192, 288, 306):
             raise ValueError("unregistered wave checkpoint")
@@ -887,7 +1001,7 @@ def run(args):
     if extra_group:
         factor_origin = values(p, extra_group)
     source = restore_vectors(circuit, args.start)
-    if ("wave1" in cfg or second) and (
+    if ("wave1" in cfg or (second and not _per_parent(cfg))) and (
         source["checkpoint"] != ppo_wave.START
         or source["dynamics"] != ppo_wave.DYNAMICS
         or file_sha256(args.start / "checkpoint.pt") != ppo_wave.START
@@ -986,6 +1100,8 @@ def run(args):
         identity["matched_main"] = paired
     if retention is not None:
         verify_qualification(identity)
+        if _is_a3(cfg) or second == "conflict":
+            _verify_pair_identity(identity)
     collector = PPOCollector(p, teacher, cfg, seed, device)
     if second in ppo_recovery.ARMS:
         ppo_recovery.check_worlds(collector)
@@ -1170,10 +1286,19 @@ def arguments(argv=None):
     parser.add_argument("--collections", type=Path, nargs=8)
     parser.add_argument("--seed", type=int, choices=range(1, 6), default=1)
     parser.add_argument("--resume", type=Path)
+    parser.add_argument(
+        "--expect-recipe",
+        choices=("a3", "conflict"),
+        help="Check the selected VO2 or inherited recipe and require u20 before resume.",
+    )
     parser.add_argument("--recovery", choices=ppo_recovery.ARMS)
     parser.add_argument("--bias3", choices=ppo_bias3.ARMS)
     parser.add_argument("--bias3-reference", type=Path)
-    parser.add_argument("--wave2", choices=ppo_wave2.ARMS, help="Seed 1 only, D3, u20 then resume.")
+    parser.add_argument(
+        "--wave2",
+        choices=ppo_wave2.ARMS,
+        help="VO2 conflict: seeds 1-5. Other arms: seed 1 only. D3, u20 then resume.",
+    )
     parser.add_argument(
         "--wave1",
         choices=ppo_wave.ARMS,
@@ -1182,7 +1307,7 @@ def arguments(argv=None):
     parser.add_argument(
         "--match-main",
         type=Path,
-        help="With --anchor structural-parent, inherit the VO2 reward and action likelihood.",
+        help="With --anchor structural-parent, inherit the same-seed VO2 recipe.",
     )
     parser.add_argument(
         "--step2",
@@ -1192,7 +1317,7 @@ def arguments(argv=None):
     parser.add_argument(
         "--stronger-speed-guidance",
         action="store_true",
-        help="Seed 1 only. Raise the auxiliary occlusion speed coefficient from 0.02 to 0.10.",
+        help="VO2 seeds 1-5. Raise the auxiliary occlusion speed coefficient from 0.02 to 0.10.",
     )
     parser.add_argument(
         "--small-exploration",

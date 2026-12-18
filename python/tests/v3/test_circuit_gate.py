@@ -77,9 +77,8 @@ def test_collection_hash_covers_the_training_tensor(tmp_path):
         module.collection_manifest(path)
 
 
-def budget_inputs(variant):
+def budget_inputs(variant, seed=2):
     cfg, _ = settings()
-    seed = 2
     circuit = SimpleNamespace(
         initial_dynamics="original",
         initial_frozen="x",
@@ -134,11 +133,11 @@ def budget_inputs(variant):
             data=[m["sha256"] for m in inputs],
             samples=180000 * (i + 1),
             refresh_every=48,
-            windows=module.window_plan(inputs, 6202)[-1],
+            windows=module.window_plan(inputs, 6200 + seed)[-1],
             fit=asdict(
                 Fit(
                     lr=lr,
-                    seed=6202,
+                    seed=6200 + seed,
                     chemical_factor=1,
                     pair_weight=1,
                     visible_kl=128,
@@ -153,8 +152,10 @@ def budget_inputs(variant):
     return circuit, cards, inputs
 
 
-def sample_proof(parent="VO2"):
-    circuit, cards, inputs = budget_inputs(parent)
+def sample_proof(parent="VO2", seed=2, *, endpoint=None):
+    circuit, cards, inputs = budget_inputs(parent, seed)
+    if endpoint is not None:
+        cards[-1].update(endpoint)
     proof = module.check_rounds(circuit, cards, inputs)
     hashes = [
         hashlib.sha256((json.dumps(c, sort_keys=True, indent=2) + "\n").encode()).hexdigest()
@@ -168,7 +169,7 @@ def sample_proof(parent="VO2"):
     )
     evidence = result()
     evidence["before"].update(
-        variant=parent, dynamics="original", seed=2, parent_variant=parent, frozen="x"
+        variant=parent, dynamics="original", seed=seed, parent_variant=parent, frozen="x"
     )
     evidence["after"] = dict(
         evidence["before"],
@@ -178,7 +179,7 @@ def sample_proof(parent="VO2"):
     )
     return dict(
         variant=parent,
-        seed=2,
+        seed=seed,
         parent="parent",
         frozen="x",
         world_version="v3-world-1",

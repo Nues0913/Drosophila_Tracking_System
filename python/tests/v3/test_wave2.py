@@ -49,7 +49,7 @@ def test_isolated_arm(arm):
     assert EXTRAS[w.BIAS] == (1847, w.BIAS_RATE, w.BIAS_RADIUS)
     assert base == runner.parameters(256, 306)
     for k, v in dict(
-        seed=2,
+        seed=6 if arm == "conflict" else 2,
         parent="ER2",
         anchor="stage1",
         every=48,

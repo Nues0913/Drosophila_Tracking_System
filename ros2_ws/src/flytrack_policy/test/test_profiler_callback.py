@@ -51,6 +51,14 @@ def test_control_callback_does_not_claim_trace_for_failed_tick(
     from flytrack_policy.profiling import PolicyProfiler
 
     monkeypatch.setattr(node, "AUDIT_COMMANDS", audit)
+    # A synthetic callback can finish within a single tick of a virtual CPU
+    # clock. Check exact elapsed time and the failed tick's separate start.
+    ticks = iter([100, 500, 825])
+    monkeypatch.setattr(
+        node,
+        "time",
+        SimpleNamespace(monotonic_ns=node.time.monotonic_ns, thread_time_ns=lambda: next(ticks)),
+    )
     output_path = tmp_path / "callback-profile.jsonl"
     profiler = PolicyProfiler(enabled=True, output_path=str(output_path))
     tracer = FakeTracer()
@@ -100,9 +108,11 @@ def test_control_callback_does_not_claim_trace_for_failed_tick(
         assert events[1]["sensor_stamps_ns"] == [None] * 3
         assert events[1]["valid"] == [False] * 3
         assert events[1]["published_ns"] >= events[1]["started_ns"]
-        assert events[1]["thread_cpu_ns"] > 0 and not events[1]["inference"]
+        assert events[1]["thread_cpu_ns"] == 325 and not events[1]["inference"]
+        assert next(ticks, None) is None
     else:
         assert events == []
+        assert next(ticks) == 100
 
 
 def test_optional_timer_phase_never_publishes_or_changes_control_period():

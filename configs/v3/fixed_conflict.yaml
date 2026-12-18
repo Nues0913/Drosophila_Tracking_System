@@ -1,0 +1,35 @@
+# Registered after all recipe selection stopped. The pilot is fixed, even on failure.
+id: fixed-conflict-a-v1
+world_version: v3-world-1
+frozen_version: v3-frozen-2
+development_protocol: configs/v3/circuit_dev.yaml
+parent_sha256: 1b487492b6d91b259e6b2b528535ccd3299a5e74d4654e2ae89387aeef319aed
+backbones_sha256: 6e1ebb45fac6c9d961d9b49005d4d42bdf3be183b5c87a8b4cc8aae1d2df4b24
+train_seeds: [1, 2, 3, 4, 5]
+pilot: 1
+pilot_checkpoint: 1b755be9245252ddd41304d50dfaec2f127be2d6dba9992b4864f1c22f338336
+pilot_dynamics: 07c6603e75cf08e64a7d7a8a076fc723baeec19dfe19e1dda63fd42cf23047c6
+main: VO2
+paired_structural: [RW2, ER2]
+paired_modality: [V2, O2]
+historical_comparators: [VO2, GRU2, VO-late]
+recipe: conflict
+training:
+  d3: {version: d3-overlap-v1, rounds: 4, updates: 96, batch: 64, burn: 16, length: 80, every: 48}
+  ppo: {offset: 0, envs: 256, updates: 306, epochs: 4, minibatches: 8, every: 96}
+  snapshots: [20, 96, 192, 288, 306]
+  steps: 10027008
+  actor_steps: 9152
+  critic_steps: 9792
+  unchanged_parent_as_kl_reference: true
+  stage1_gate: {n_per_motion: 64, offset: 1000, max_loss_in_128: 2, max_extra_contacts_in_768: 15}
+  same_seed_main_required: true
+worlds: [wind, v1compat]
+motions: [curved, wander]
+scenarios: [normal, occlusion, noise, conflict]
+episodes_per_cell: 100
+episode_seeds: {stride: 100000, formal: 1382000000, deployment: 1383000000, intervention: 1384000000}
+dt_s: 0.05
+steps: 1200
+occlusion: {start: 160, end_exclusive: 760, view: hide_target}
+analysis: {unit: train_seed, minimum_pairs: 5, correction: Holm, alpha: 0.05, bootstrap: 10000, rng_seed: 190319}

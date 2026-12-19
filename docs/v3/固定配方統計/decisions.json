@@ -1,0 +1,131 @@
+{
+  "causal": {
+    "feedback/PFNa": false,
+    "rewire": false,
+    "silence/PFL3": false
+  },
+  "development": {
+    "1": {
+      "checks": {
+        "collision_reduction": true,
+        "curved": true,
+        "pooled_non_occluded_contacts": true,
+        "pooled_normal": true,
+        "success_gain": false,
+        "wander": true
+      },
+      "count": 5,
+      "passed": false,
+      "terminal_retention": {
+        "pooled_contacts": true,
+        "v1compat/noise": true,
+        "v1compat/normal": true,
+        "wind/noise": true,
+        "wind/normal": true
+      }
+    },
+    "2": {
+      "checks": {
+        "collision_reduction": false,
+        "curved": false,
+        "pooled_non_occluded_contacts": true,
+        "pooled_normal": true,
+        "success_gain": false,
+        "wander": false
+      },
+      "count": 2,
+      "passed": false,
+      "terminal_retention": {
+        "pooled_contacts": true,
+        "v1compat/noise": false,
+        "v1compat/normal": true,
+        "wind/noise": true,
+        "wind/normal": true
+      }
+    },
+    "3": {
+      "checks": {
+        "collision_reduction": false,
+        "curved": true,
+        "pooled_non_occluded_contacts": true,
+        "pooled_normal": true,
+        "success_gain": false,
+        "wander": true
+      },
+      "count": 4,
+      "passed": false,
+      "terminal_retention": {
+        "pooled_contacts": true,
+        "v1compat/noise": false,
+        "v1compat/normal": true,
+        "wind/noise": true,
+        "wind/normal": true
+      }
+    },
+    "4": {
+      "checks": {
+        "collision_reduction": true,
+        "curved": true,
+        "pooled_non_occluded_contacts": true,
+        "pooled_normal": true,
+        "success_gain": false,
+        "wander": false
+      },
+      "count": 4,
+      "passed": false,
+      "terminal_retention": {
+        "pooled_contacts": true,
+        "v1compat/noise": false,
+        "v1compat/normal": true,
+        "wind/noise": true,
+        "wind/normal": true
+      }
+    },
+    "5": {
+      "checks": {
+        "collision_reduction": true,
+        "curved": true,
+        "pooled_non_occluded_contacts": true,
+        "pooled_normal": true,
+        "success_gain": false,
+        "wander": true
+      },
+      "count": 5,
+      "passed": false,
+      "terminal_retention": {
+        "pooled_contacts": true,
+        "v1compat/noise": false,
+        "v1compat/normal": true,
+        "wind/noise": false,
+        "wind/normal": true
+      }
+    }
+  },
+  "independent": {
+    "A3": true,
+    "E1": true,
+    "G_A": true,
+    "G_B": true,
+    "G_C": false,
+    "G_D": true,
+    "G_E": true,
+    "G_E_stretch": true,
+    "collision_and_success": false,
+    "deployment": false,
+    "deployment_pairing": false,
+    "deployment_timing": false
+  },
+  "sha256": {
+    "deployment.json": "2cbe882ba77aac9c6e0a57a6a3b34d1ab1c9a0c8b785082a21e5aab37eb0b376",
+    "inventory.json": "959e7eb746e3ccf1b855f11c6e117195e994213f93cf3444c784962869767fac",
+    "main-development.json": "57eeb2a0e0db1119c33a22ab4bfec9d4e9adacd64a64cc70c6a4c20332526d8f",
+    "throughput.json": "993a9ca382346683421daad5300634845984eb1c88f8f8ff123bc0b77c9f0104"
+  },
+  "timing_replay_same_dynamics": false,
+  "verified_endpoints": 25,
+  "wind_conditions": {
+    "non_occluded_contact_retained": true,
+    "normal_retained": true,
+    "safe_motion": false
+  }
+}

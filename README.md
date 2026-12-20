@@ -2,15 +2,15 @@
 
 FlyTrack 以 MaleCNS v1.0 子圖與 flyvis 視覺前端建立追蹤策略，在 2D 模擬中訓練，並用 ROS 2／Gazebo 檢驗部署行為。v2 研究視覺、氣味和風在移動目標遮蔽期間的作用。
 
-## V3 連接體研究
+## V3 連接體研究已結案
 
-**2026-12-13（UTC+8）重新開始。** 第 1 輪把原始感測特徵送入外掛記憶讀出，無法回答神經迴路如何學會追蹤。已停止並[撤回該模型及其選型結論](docs/v3/撤回紀錄.md)。目前沒有通過 V3 正式驗收的模型。
+**[取得研究歸檔](https://github.com/Nues0913/Drosophila_Tracking_System/releases/tag/v3.0.0-research)** · [離線重算指南](docs/v3/archive/README.md) · [完整結果](docs/v3/固定配方結果.md) · [互動比較](https://github.com/Nues0913/Drosophila_Tracking_System/releases/download/v3.0.0-research/validation.html) · [25 份訓練終點](docs/v3/archive/release-endpoints.csv)
 
-新版沿用論文的感測編碼、MaleCNS 循環迴路及指定下降神經元讀出。訓練直接調整迴路內的生理參數。先驗證資訊流與狀態，再比較碰撞、整回合成功率和遮蔽記憶，並以神經元消融、切斷連線和破壞結構檢驗學到的功能。詳見[研究邊界](docs/v3/MEMORY.md)。
+固定配方在 Wind 遮蔽的 1,000 對回合中，碰撞從 415 降至 247，成功從 196 降至 170，超距從 311 增至 520。Puff 遮蔽的成功則從 339 增至 391，碰撞從 393 降至 205。五個種子都未通過開發六關，雲端部署工程條件也未達標。**這些模型只供研究，均未取得部署資格。**
 
-可從[推論模型](python/flytrack_v3/circuit.py)追查感測到動作的路徑，從[訓練實作](python/flytrack_v3/plasticity.py)核對容許更新的三組參數，從[干預實作](python/flytrack_v3/lesions.py)核對切斷與對照。第 2 輪已有小規模開發結果，特定連線的必要性尚未證明。
+主線保留原圖 A。視覺、氣味與風向經果蠅迴路處理，動作只讀十個指定下降神經元。記憶來自循環連接與神經動態。[外掛讀出的第一輪](docs/v3/撤回紀錄.md)已撤回。GRU2 和隔離子圖 B 僅作對照。神經干預的證據不足以判定特定結構具有必要性。
 
-[實驗狀態與驗收表](docs/v3/status.md) · [實驗計劃書](docs/v3/大實驗計劃書.md) · [調研與歷史重算](docs/v3/調研.md) · [重現指南](docs/v3/重現指南.md) · [工作規範](AGENT_TEAM_WORKFLOW.md)
+[研究設計](docs/v3/固定配方驗證.md) · [神經模型](python/flytrack_v3/circuit.py) · [干預實作](python/flytrack_v3/lesions.py) · [資料與授權](docs/v3/archive/NOTICE.md) · [研究歷程](docs/v3/status.md)
 
 ## 已交付版本
 

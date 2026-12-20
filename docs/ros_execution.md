@@ -129,7 +129,7 @@ source stamp的正向相鄰間距中位數：雙眼30.303Hz、odor50Hz、agent/t
   -f compose.yaml -f compose.cpu.yaml -f compose.issue22.yaml --profile sim stop --timeout 10 policy eval
 ```
 
-完整artifact與同名SHA-256將以 `issue22_cweiting731_2009798.tar.gz` 交回 `explore-4`；此為部署驗證產物，不是正式結果。Issue #22維持開啟等待PM覆核；延遲數據同時回覆#15的要求。
+[第 22 項初測包](https://api.github.com/repos/Nues0913/Drosophila_Tracking_System/releases/assets/655138764) 與 SHA-256 已收錄於 [explore-4](https://github.com/Nues0913/Drosophila_Tracking_System/releases/tag/explore-4)。這是部署驗證產物。延遲數據也回應第 15 項的要求。
 
 ## colcon 的 Python 測試收集（#42）
 
@@ -179,7 +179,7 @@ GPU 第一筆命令從最後一路輸入抵達至發布耗時 251.52 ms（wall�
 
 GPU bag 為 193228 筆訊息、13 個指定 topic 齊全，metadata/db3 完整；ros2 bag info exit0，
 SQLite quick_check=ok。policy/eval SIGINT 停止 1.02 秒（timeout 10），沒有強制 kill；本次容器已移除。
-證據包 `issue22_gpu3b_cweiting731.tar.gz` 包含 bag、逐回合／逐 trace、分析程式、映像與設定、
+[第 22 項 GPU 驗證包](https://api.github.com/repos/Nues0913/Drosophila_Tracking_System/releases/assets/655169245) 包含 bag、逐回合／逐 trace、分析程式、映像與設定、
 CPU 比較摘要、#42 的正常／負向 colcon 驗證 log，以及取消回呼警告的重現輸出。
 交付位於 release `explore-4`，附同名 SHA-256 檔。
 
@@ -254,7 +254,7 @@ camera hex-eye 投影的等價優化列為下一份設計提案，尚未批准�
 | 主機 | ROS 映像 | 回合 | 頻率 | 計時 | sensor→command p95 |
 | --- | --- | --- | --- | --- | --- |
 | 2060（i7-9700，8 緒；PM） | `7e744c4e8989` | 52/52 valid | 19.6–19.9 Hz | 100% | GRU 55–57、VO 68–79、V 82–95、RS 116–125、VO-late 129–130 ms |
-| 4070 Laptop（i7-13700HX，24 緒，WSL2；cweiting） | `f61921e3c157` | 52/52 valid | 19.5–19.9 Hz | 100% | GRU 48、VO 50.4–50.5、V 50.7–50.9、RS 52.0–52.6、VO-late 52.9–53.5 ms |
+| 4070 Laptop（i7-13700HX，24 緒，WSL2） | `f61921e3c157` | 52/52 valid | 19.5–19.9 Hz | 100% | GRU 48、VO 50.4–50.5、V 50.7–50.9、RS 52.0–52.6、VO-late 52.9–53.5 ms |
 
 - **證據**：release `formal-v1` 的兩個包，PM 都重新算過：
   - `gazebo_g1_2060_g0b.tar.gz`，SHA-256 `0d965346…`；

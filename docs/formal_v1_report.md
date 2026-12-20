@@ -241,7 +241,7 @@ release [`formal-v1`](https://github.com/Nues0913/Drosophila_Tracking_System/rel
 | `formal_v1_4060_F1.tar.gz`、`formal_v1_4070_F2.tar.gz` | 30 條訓練鏈的 actor 和紀錄 |
 | `formal_v1_pretrain_seed0/1.tar.gz` | seed 0、1 的 O、VO-late pretrain actor |
 | `formal_v1_eval.tar.gz`、`formal_v1_eval_wander.tar.gz`、`formal_v1_registered.tar.gz` | 2D 評估，以及已登記比較的重新彙總 |
-| `formal_v1_analysis_a1.tar.gz`、`pm_a1_speed_check_Nues0913.tar.gz` | A1 分析，以及速度的反事實測試 |
+| `formal_v1_analysis_a1.tar.gz`、[A1 速度核對包](https://api.github.com/repos/Nues0913/Drosophila_Tracking_System/releases/assets/721630194) | A1 分析，以及速度的反事實測試 |
 | `s1_speed_readout.tar.gz`、`r1_recipe.tar.gz`、`r0_retrain_variance.tar.gz`、`d3_forward_rows.tar.gz` | 探索實驗 |
 | `formal_v1_demo_2d.tar.gz` | 2D 展示 |
 | `gazebo_g0c_consistency_2060.tar.gz`、`gazebo_g1c_{2060,4070,4060}.tar.gz`、`gazebo_g2_kit_v2.tar.gz` | Gazebo 的一致性量測、G1 範圍和 G2 工具包 |

@@ -1,16 +1,41 @@
 # 果蠅連接體多感官追蹤系統（FlyTrack）
 
-FlyTrack 以 MaleCNS v1.0 子圖與 flyvis 視覺前端建立追蹤策略，在 2D 模擬中訓練，並用 ROS 2／Gazebo 檢驗部署行為。v2 研究視覺、氣味和風在移動目標遮蔽期間的作用。
+FlyTrack 研究果蠅神經迴路能否在看不見目標時，整合氣味與風向，調整速度和方向。V3 主模型沿用 MaleCNS v1.0 原圖 A 的 8,792 個神經元與 185,261 條有向邊。視覺前端使用 flyvis，動作只讀指定的十個下降神經元。部署演員不能取得目標真實座標，也不能外接記憶網路。
+
+**[V3 研究歸檔](https://github.com/Nues0913/Drosophila_Tracking_System/releases/tag/v3.0.0-research)** · [實驗導覽](docs/v3/status.md) · [完整結果](docs/v3/固定配方結果.md) · [下載互動圖表](https://github.com/Nues0913/Drosophila_Tracking_System/releases/download/v3.0.0-research/validation.html) · [重現指南](docs/v3/重現指南.md)
 
 ## V3 連接體研究已結案
 
-**[取得研究歸檔](https://github.com/Nues0913/Drosophila_Tracking_System/releases/tag/v3.0.0-research)** · [離線重算指南](docs/v3/archive/README.md) · [完整結果](docs/v3/固定配方結果.md) · [互動比較](https://github.com/Nues0913/Drosophila_Tracking_System/releases/download/v3.0.0-research/validation.html) · [25 份訓練終點](docs/v3/archive/release-endpoints.csv)
+**兩個世界都少碰撞，只有 Puff 的遮蔽成功回合增加。** 下表把雙模態基座 VO2 與訓練後的 VO3 放在相同場景比較。每個世界有 1,000 對回合，來自 5 個訓練種子、2 種運動，各 100 回。碰到目標或牆立即判失敗。
 
-固定配方在 Wind 遮蔽的 1,000 對回合中，碰撞從 415 降至 247，成功從 196 降至 170，超距從 311 增至 520。Puff 遮蔽的成功則從 339 增至 391，碰撞從 393 降至 205。五個種子都未通過開發六關，雲端部署工程條件也未達標。**這些模型只供研究，均未取得部署資格。**
+| 遮蔽世界 | 成功回合 VO2 → VO3 | 碰撞 | 超距失敗 | 其他失跟 |
+| --- | ---: | ---: | ---: | ---: |
+| Wind 風場 | 196 → 170 | 415 → 247 | 311 → 520 | 78 → 63 |
+| Puff 煙羽 | 339 → 391 | 393 → 205 | 204 → 332 | 64 → 72 |
 
-主線保留原圖 A。視覺、氣味與風向經果蠅迴路處理，動作只讀十個指定下降神經元。記憶來自循環連接與神經動態。[外掛讀出的第一輪](docs/v3/撤回紀錄.md)已撤回。GRU2 和隔離子圖 B 僅作對照。神經干預的證據不足以判定特定結構具有必要性。
+Wind 原先碰撞的 415 回中，72 回轉為成功，126 回轉為超距失敗。減碰與成功的聯合門檻未過。換成純視覺策略作對照，VO3 在 Wind 遮蔽時多成功 125 回，支持多感官有助追蹤。神經干預與等預算重訓仍不足以證明原拓樸具有必要性。
 
-[研究設計](docs/v3/固定配方驗證.md) · [神經模型](python/flytrack_v3/circuit.py) · [干預實作](python/flytrack_v3/lesions.py) · [資料與授權](docs/v3/archive/NOTICE.md) · [研究歷程](docs/v3/status.md)
+五個種子均未通過開發六關，雲端工程驗收也未通過。**V3 模型僅供研究，沒有部署資格。** 本文的 V3 指研究版本，在原始表格的 `variant` 欄中，`V3` 專指純視覺對照，`VO3` 才是雙模態主模型。
+
+### 從資料驗證結論
+
+只需 Python 3.11 以上的標準函式庫，無須下載模型。已有 `v3` 工作副本時，直接在儲存庫根目錄執行最後一行。
+
+```bash
+git clone --single-branch --branch v3 -c core.autocrlf=false https://github.com/Nues0913/Drosophila_Tracking_System.git flytrack-v3
+cd flytrack-v3
+python3 -IBu scripts/v3/check_results.py
+```
+
+| 想確認的問題 | 證據與入口 |
+| --- | --- |
+| 哪些回合由碰撞變成成功或超距 | [配對轉移表](docs/v3/固定配方統計/transitions.csv) · [逐種子比較](docs/v3/固定配方結果.md#wind-遮蔽) |
+| 如何分辨感測增益與訓練效益 | [預先登記的比較](docs/v3/固定配方驗證.md) · [21 項檢定](docs/v3/固定配方統計/tests.csv) · [判定](docs/v3/固定配方統計/decisions.json) |
+| 迴路是否參與決策 | [主模型](python/flytrack_v3/circuit.py) · [因果干預](python/flytrack_v3/lesions.py) · [結果限制](docs/v3/固定配方結果.md#神經干預與結構驗證) |
+| 如何重算 186,000 回、核對 40 份策略 | [查核包與離線驗證](docs/v3/archive/README.md) · [25 份完整訓練終點](docs/v3/archive/release-endpoints.csv) |
+| 哪些模型或舊結果不能沿用 | [第一輪撤回](docs/v3/撤回紀錄.md) · [隔離子圖 B](docs/v3/機制診斷.md) · [研究邊界](docs/v3/MEMORY.md) |
+
+統計推論的配對單位是訓練種子。第 1 種子參與選型，報告另列第 2–5 種子的敏感度分析。離線重算使用已保存的評測資料，無須 GPU、ROS 或 Gazebo。資料來源、轉換及第三方授權見[來源聲明](docs/v3/archive/NOTICE.md)。
 
 ## 已交付版本
 
@@ -20,7 +45,10 @@ FlyTrack 以 MaleCNS v1.0 子圖與 flyvis 視覺前端建立追蹤策略，在 
 
 ## V1 歷史重現說明
 
-以下為重現 v1 的安裝、訓練與部署說明。v2 的版本、模型、主機及正式指令見上方 v2 入口。
+<details>
+<summary>展開 V1 安裝、資料準備、訓練及 ROS 部署說明</summary>
+
+本節描述 V1 的架構與歷史執行環境。下列命令使用此分支保留的 V1 工具，含正式交付後追加的比較設定。當年的版本見 [formal-v1 標籤](https://github.com/Nues0913/Drosophila_Tracking_System/tree/formal-v1)。V2 和 V3 各有獨立的模型、協定與重現指南。
 
 ### 0. 需求
 
@@ -31,7 +59,8 @@ FlyTrack 以 MaleCNS v1.0 子圖與 flyvis 視覺前端建立追蹤策略，在 
 ### 1. 取得程式與環境
 
 ```bash
-git clone <repo-url> flytrack && cd flytrack
+git clone --branch v3 https://github.com/Nues0913/Drosophila_Tracking_System.git flytrack
+cd flytrack
 curl -LsSf https://astral.sh/uv/install.sh | sh     # 已安裝 uv 可略過
 uv python install 3.12
 uv venv --python 3.12 .venv
@@ -82,7 +111,7 @@ python -m flytrack_train evaluate --config configs/train/evaluate_registered.yam
 
 O／VO／VO-late 在 BC 後要求氣味左右交換的平均 |Δω| ≥1e−3 rad/s 且至少是同 chain odor-pretrain 起點的 3 倍；V／GRU／RS 只記錄模態診斷。終端 BC 的轉向品質失敗保留數值並繼續評估，工程失敗則讓整個矩陣在階段交界停止，`--keep-going` 也不能略過。完整規則與揭露要求見 [協定凍結依據](docs/protocol_freeze_2026-10-28.md)。
 
-WSL2 預設只分到主機約一半記憶體；16 GB 筆電建議在 Windows 的 `C:\Users\<帳號>\.wslconfig` 寫入 `[wsl2]`、`memory=12GB`，再於 PowerShell 執行 `wsl --shutdown` 後重開 Ubuntu。筆電訓練時請插電並使用最佳效能電源模式。
+WSL2 預設只分到主機約一半記憶體；16 GB 筆電建議在 Windows 的 `%USERPROFILE%\.wslconfig` 寫入 `[wsl2]`、`memory=12GB`，再於 PowerShell 執行 `wsl --shutdown` 後重開 Ubuntu。筆電訓練時請插電並使用最佳效能電源模式。
 
 先跑單一變體、單一種子確認穩定性與速度。V1 原始主機安排見[歷史紀錄](docs/gpu_hosts.md#分工跑正式訓練)。V3 的資源調度與產物保存方式見[工作規範](AGENT_TEAM_WORKFLOW.md)。
 
@@ -221,10 +250,12 @@ lesion 的來源電流分析是描述性診斷，不能當成因果貢獻證明�
 
 `use_sim_time` 用來計算回合、軌跡、感測過期和行為指標。`/fly/inference_latency_ms` 記錄實際推論的 wall time。完整 sensor-to-command 的因果計時已有契約與實作（`SensorTiming.msg`、`ControlTrace.msg`、`flytrack_eval.latency.CausalLatency`），已在 Gazebo smoke 中實測：CPU／GPU 的完整端到端 p95 為 55.62／56.46 ms（#22、PR #45），均未達計劃書的 50 ms。兩種時鐘不能相加，各階段的 p95 也不能相加代替端到端 p95；#20 維持原門檻，先以既有 bag 做逐筆、同時鐘的延遲診斷。
 
+</details>
+
 ## 文件索引
 
 - [專案狀態](docs/status.md)與 [V3 實驗狀態](docs/v3/status.md)
-- [V3 單人工作規範](AGENT_TEAM_WORKFLOW.md)、[後續計畫](後續計畫.md)與[大實驗計劃書](docs/v3/大實驗計劃書.md)
+- [V3 工作規範](AGENT_TEAM_WORKFLOW.md)、[後續計畫](後續計畫.md)與[大實驗計劃書](docs/v3/大實驗計劃書.md)
 - [V2 封存狀態](https://github.com/Nues0913/Drosophila_Tracking_System/blob/team-archive-2026-11-28/docs/v2/status.md)與 [V2 封存計劃書](https://github.com/Nues0913/Drosophila_Tracking_System/blob/team-archive-2026-11-28/docs/v2/大實驗計劃書.md)
 - [V1 封存進度](https://github.com/Nues0913/Drosophila_Tracking_System/blob/team-archive-2026-11-28/docs/status.md)與 [V1 主機紀錄](docs/gpu_hosts.md)
 - [docs/execution_log.md](docs/execution_log.md)：執行環境與驗證證據
@@ -234,4 +265,6 @@ lesion 的來源電流分析是描述性診斷，不能當成因果貢獻證明�
 
 ## 授權與引用
 
-MaleCNS v1.0 資料為 CC-BY 4.0，報告須引用 FlyEM／Janelia 等來源（見 [docs/data_sources.md](docs/data_sources.md)）。前端參數來自 [flyvis](https://github.com/TuragaLab/flyvis) 官方預訓練模型。
+MaleCNS v1.0 資料依 CC BY 4.0 提供。引用時請註明 FlyEM／Janelia 等原始來源及子圖處理方式。視覺前端使用 [flyvis](https://github.com/TuragaLab/flyvis) 預訓練參數。[來源聲明](docs/v3/archive/NOTICE.md)列出原始論文、上游授權及本研究的轉換，[資料紀錄](docs/data_sources.md)提供版本與校驗值。
+
+本庫未為整個專案指定統一授權。程式、資料與模型的再利用須分別確認適用條款。

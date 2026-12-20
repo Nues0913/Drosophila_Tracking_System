@@ -1,6 +1,6 @@
 # #55 嗅覺通路候選圖與驗證
 
-2026-10-20；DRI @Nues0913，依使用者直接指派重新萃取。必要非作者 reviewer：@MiLong9487（模型／生物對應／4060）、@cweiting731（共享感測／部署／4070）。[Issue #55](https://github.com/Nues0913/Drosophila_Tracking_System/issues/55) 的 Approved 授權本次候選，不代表 #4 或正式矩陣已驗收。
+2026-10-20 由資料負責人重新萃取，模型與感測部署各有一位獨立審查者。[Issue #55](https://github.com/Nues0913/Drosophila_Tracking_System/issues/55) 的 Approved 授權本次候選，不代表 #4 或正式矩陣已驗收。
 
 ## 交付與選擇
 
@@ -47,7 +47,7 @@
 
 新圖初始化轉向更能受氣味影響，仍不是強或正確的控制；前進差至多約3e-8，VO-late仍為0，且左右差不對稱。16tick左氣味對零氣味的轉向contrast對conductance參數梯度最大絕對值：新VO約8.43e-5、新VO-late約1.04e-4，有限；舊VO-late零反應但float32梯度相減仍有約1.6e-12殘差，不能將這種捨入殘差當作通路可訓練證據。完整JSON包含所有數值，沒有把無效果項隱藏。
 
-**NOT RUN：** 新圖pretrain／BC／PPO、訓練後模態使用gate、兩台GPU成本、ROS/Gazebo與G3。連通、初始化反應、非零梯度均不能證明 #4 已解決。尤其BC資料與teacher、bias動態、氣味通道語意仍可能使新圖學不到氣味，需MiLong依#4／#27獨立覆核。
+**NOT RUN：** 新圖pretrain／BC／PPO、訓練後模態使用gate、兩台GPU成本、ROS/Gazebo與G3。連通、初始化反應、非零梯度均不能證明 #4 已解決。尤其BC資料與teacher、bias動態、氣味通道語意仍可能使新圖學不到氣味，需由模型審查者依 #4 與 #27 獨立覆核。
 
 ## 證據位置
 
@@ -102,8 +102,8 @@ export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 
 本輪授權**每台總GPU占用wall time至多45分鐘，任一單stage至多8分鐘**；含單／雙工作與所有重試，非每個variant各45分鐘。遇OOM／非有限值／契約錯誤停下保留log，不自行調設定重跑。請先在#55回覆固定head與主機，避免干擾既有任務。沒有授權正式矩陣、Gazebo或bag replay。
 
-- @MiLong9487：完整diff與原始圖語意審查；4060測六變體建構及新圖與legacy checkpoint隔離，先VO、O、VO-late的左右氣味／梯度與短pretrain，再PPO成本。覆核#27的ORN／PN／LN／DN標籤、side、NT與型別映射；依#4判定後續learning gate，不將初始化探針當驗收。
-- @cweiting731：獨立核對raw／artifact SHA與視嗅分支可達，核對共享frontend與感測／動作契約未改；4070優先VO、VO-late、GRU的PPO單工作與兩工作成本、VRAM。預算有餘再補其他variants與BC；不執行ROS節點或改部署契約。
+- 模型審查者：完整diff與原始圖語意審查；4060測六變體建構及新圖與legacy checkpoint隔離，先VO、O、VO-late的左右氣味／梯度與短pretrain，再PPO成本。覆核#27的ORN／PN／LN／DN標籤、side、NT與型別映射；依#4判定後續learning gate，不將初始化探針當驗收。
+- 感測與部署審查者：獨立核對raw／artifact SHA與視嗅分支可達，核對共享frontend與感測／動作契約未改；4070優先VO、VO-late、GRU的PPO單工作與兩工作成本、VRAM。預算有餘再補其他variants與BC；不執行ROS節點或改部署契約。
 - 兩台都保留完整命令、git SHA、config、seed、GPU／driver／PyTorch、進程數、thread/worker、開始結束時間、每階段progress、train metrics、peak VRAM（包含同機桌面基線）、errors與雜湊。未測variant/stage列NOT RUN；先回報，不為湊表偷偷延長。
 
 單stage精確入口範例（替換stage與variant時只選產生的設定；pretrain_vision／pretrain_odor的command均為pretrain）：
@@ -126,7 +126,7 @@ export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 
 ## no-KC 對照（2026-10-21，#55 Decision 6317021016）
 
-@MiLong9487 在 PR #56 的 review 指出，嗅覺群 3,463 個神經元裡有 1,681 個 Kenyon cell。依 Decision，我做了一張對照圖：設定 `configs/extraction/olfactory_v2_nokc.yaml`，萃取規則和 v2 完全相同，只多了一條「在任何 BFS 之前，先排除蕈狀體內在神經元」（`excluded_classes: [Kenyon_Cell]`、`excluded_type_patterns: [APL, DPM]`）。選擇規則在開跑前就定好了：**#56 的檢查全部通過就採用 no-KC**，否則保留 v2。
+模型審查者 在 PR #56 的 review 指出，嗅覺群 3,463 個神經元裡有 1,681 個 Kenyon cell。依 Decision，我做了一張對照圖：設定 `configs/extraction/olfactory_v2_nokc.yaml`，萃取規則和 v2 完全相同，只多了一條「在任何 BFS 之前，先排除蕈狀體內在神經元」（`excluded_classes: [Kenyon_Cell]`、`excluded_type_patterns: [APL, DPM]`）。選擇規則在開跑前就定好了：**#56 的檢查全部通過就採用 no-KC**，否則保留 v2。
 
 | 指標 | v2 | no-KC |
 | --- | ---: | ---: |
@@ -138,7 +138,7 @@ export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 | 參數 VO／VO-late／GRU | 16,663／16,179／16,460 | 16,242／15,788（−2.8%）／15,516（−4.5%） |
 | 初始化 40 tick 最大轉向差（VO，左／右／雙側） | 5.69e-5／7.87e-6／5.16e-5 | 5.77e-5／7.29e-6／5.29e-5 |
 
-- **少掉的 1,742 個神經元**：1,681 個 KC、2 個 APL、24 個 MBON、1 個 ALPN，另外 34 個是只能經由 KC／MBON 才接得上的 LH、CRE、SIP 類神經元，在最終剪枝時被移除。no-KC 沒有任何 v2 以外的新節點。KC 和 APL／DPM 全部移除，所以從 ORN 經 KC 到 MBON 的蕈狀體通路已不存在，這正是這張對照圖要測的。但圖裡仍留有 21 個 MBON（v2 是 45 個），它們沒有 KC 輸入，只剩其他來源（@MiLong9487 在 PR #59 的 review 指出）。
+- **少掉的 1,742 個神經元**：1,681 個 KC、2 個 APL、24 個 MBON、1 個 ALPN，另外 34 個是只能經由 KC／MBON 才接得上的 LH、CRE、SIP 類神經元，在最終剪枝時被移除。no-KC 沒有任何 v2 以外的新節點。KC 和 APL／DPM 全部移除，所以從 ORN 經 KC 到 MBON 的蕈狀體通路已不存在，這正是這張對照圖要測的。但圖裡仍留有 21 個 MBON（v2 是 45 個），它們沒有 KC 輸入，只剩其他來源（模型審查者 在 PR #59 的 review 指出）。
 - **初始化的氣味反應幾乎沒變**，三個變體、三種氣味條件都在 ±15% 內，投射檢查也全部通過。這和「固定連接下，KC 對初始轉向沒有作用」一致，但**不代表訓練後不會用到 KC**，也不能取代 #4 和 #25 的 gate。
 - **GRU 參數差 −4.5%**，在 ±5% 以內，但比 v2 更接近邊界。
 - **重現性**：在 commit `09d7043` 萃取兩次，兩次產物逐位元相同（`8a9d133` 的首次萃取與此相比只有 manifest 的 `git_commit` 與 cost rationale 文字不同，graph／parquet 全部相同）。用修改後的萃取器重跑 v2，`graph.npz`、`nodes.parquet`、`edges.parquet` 也都逐位元相同（記錄見 `olfactory_v2_nokc_reproducibility.json`）。

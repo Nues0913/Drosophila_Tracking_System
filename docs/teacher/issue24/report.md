@@ -4,7 +4,7 @@ Refs #24。這是 teacher 的診斷校準，不是訓練結果或感官基準。
 
 - 實作版本：`c43028050dedf43c81308b4983484fd61325b333`，基於 main `8c326f670c522940c66170315a4a0a4630652515`。
 - 授權：#24 的 PM Decision（2026-10-18），預設關閉，只實作、測試與 teacher 校準；20:16 UTC 調升為 P1 第一順位。
-- 執行端：cweiting731，本機 WSL2 Ubuntu，Python 3.12，CPU 模擬，未執行 GPU 訓練。
+- 執行環境為 WSL2 Ubuntu，Python 3.12，CPU 模擬，未執行 GPU 訓練。
 - 每組 20 個相同診斷 seeds：1650000000–1650000019；每回合 60 秒。
 - 以 `configs/train/evaluate.yaml` 為基礎，完整 `configs/sensor_contract.json`，curved 目標、puff 羽流、domain_randomization=false；仍保留 20 種不同 layout。
 - 遮蔽從第 8 秒開始，持續 12 秒或 30 秒，分別佔完整回合的 20%／50%。每組實際有效設定完整保存在同名 YAML 與 JSON 的 config 欄位。
@@ -52,4 +52,4 @@ JSON 保留逐回合 metrics、完整設定、完成狀態；log 保留每回合
 
 ## 待審查與 PM 決定
 
-請 MiLong9487 複核 raw ORN 輸入、正規化與 BC 介面，並由 Nues0913 審查與決定合併。訓練是否啟用、gain 與遮蔽混合比例仍由 PM 在 #4 後決定。回滾方式為保持選項 null（預設），不需要變更共享訓練設定。
+由模型審查者複核 raw ORN 輸入、正規化與 BC 介面，再交由專案負責人審查合併。訓練是否啟用、gain 與遮蔽混合比例仍由 PM 在 #4 後決定。回滾方式為保持選項 null（預設），不需要變更共享訓練設定。

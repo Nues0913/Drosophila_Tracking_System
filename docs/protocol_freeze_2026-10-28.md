@@ -8,11 +8,13 @@
 
 | 交付包（explore-4） | SHA-256 | PM 通過的清單項目數 |
 | --- | --- | ---: |
-| [seed 0 4-R8](https://github.com/Nues0913/Drosophila_Tracking_System/releases/download/explore-4/issue4_r8_MiLong9487.tar.gz) | `58974908574761fe63db1997fc5d30d42f3a957ff098f89521569458fa9f1156` | 206 |
-| [seed 0 窗口診斷及 noise](https://github.com/Nues0913/Drosophila_Tracking_System/releases/download/explore-4/issue4_r8w_MiLong9487.tar.gz) | `735eba72ede855f6f419fe03dccef456dccdbb921ac182c648eced6ac6ef7d94` | 40 |
-| [seed 0 的 0.75 倍](https://github.com/Nues0913/Drosophila_Tracking_System/releases/download/explore-4/issue4_r8w_s075_MiLong9487.tar.gz) | `e4405b15e71dfd1985273dafb84e084cf5c5afc4661c2a8e8ffdfa25a5b5c2eb` | 5 |
-| [seed 1 4-R8](https://github.com/Nues0913/Drosophila_Tracking_System/releases/download/explore-4/issue4_r8_cweiting731.tar.gz) | `8b687cc311c696e2f8947d669cbde15d9e89be8cde556b16df10b9971e4755db` | 34 |
-| [seed 1 窗口補件](https://github.com/Nues0913/Drosophila_Tracking_System/releases/download/explore-4/issue4_r8_dn_health_seed1_windows.tar.gz) | `c8e79e32831b44968452d75c97ad8e0af675229498540db91700eeec2c27af1f` | 34 |
+| [seed 0 4-R8](https://api.github.com/repos/Nues0913/Drosophila_Tracking_System/releases/assets/675227519) | `58974908574761fe63db1997fc5d30d42f3a957ff098f89521569458fa9f1156` | 206 |
+| [seed 0 窗口診斷及 noise](https://api.github.com/repos/Nues0913/Drosophila_Tracking_System/releases/assets/675742255) | `735eba72ede855f6f419fe03dccef456dccdbb921ac182c648eced6ac6ef7d94` | 40 |
+| [seed 0 的 0.75 倍](https://api.github.com/repos/Nues0913/Drosophila_Tracking_System/releases/assets/675761754) | `e4405b15e71dfd1985273dafb84e084cf5c5afc4661c2a8e8ffdfa25a5b5c2eb` | 5 |
+| [seed 1 4-R8](https://api.github.com/repos/Nues0913/Drosophila_Tracking_System/releases/assets/682347778) | `8b687cc311c696e2f8947d669cbde15d9e89be8cde556b16df10b9971e4755db` | 34 |
+| [seed 1 窗口補件](https://api.github.com/repos/Nues0913/Drosophila_Tracking_System/releases/assets/682451526) | `c8e79e32831b44968452d75c97ad8e0af675229498540db91700eeec2c27af1f` | 34 |
+
+交付包連結指向 GitHub 附件的中繼資料，保留附件編號與原始 SHA-256。可在 [explore-4 發行頁](https://github.com/Nues0913/Drosophila_Tracking_System/releases/tag/explore-4)依摘要查找，或向表中的 API 網址傳送 `Accept: application/octet-stream` 取得內容。
 
 清單數不含 `SHA256SUMS` 本身。PM 另核對 seed 1 三份訓練 card 各 51 個 source hash 對應固定 commit、6 個輸入雜湊、完整逐回合聚合、G3 和 G4。匯出的感測契約 JSON 與 repo 設定是同一內容、不同格式，不能直接把兩者的 bytes hash 當成相同。
 

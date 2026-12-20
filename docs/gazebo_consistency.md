@@ -124,7 +124,7 @@ G0c 之後，PM 錄 Gazebo 展示的 rosbag 時，又發現兩個 2D 和 Gazebo 
 - **用 commit 進去的模型重測**（2026-11-11）：上面的量測，掛載的是 commit 之前 worktree 裡的檔案。之後用 head `11ceef4` 的模型重跑直線和兩組繞圈，結果相同：
   - 直線 8/8 回合都在第一次碰牆就記到碰撞，結束時間相差 ≤ 0.1 s；
   - 繞圈整回合的平均角速度是 0.4995 和 0.9994 rad/s。
-  - 指令上限 ω = 1.5（cweiting 在 PR #107 的建議）：原地轉（v = 0）是 1.4963，v = 0.1 時是 1.4948，也就是 0.997–0.998 倍。舊模型原地轉是 1.6763（1.118 倍）。整回合的平均包含起步加速，所以略低於指令。倍率和 ω、v 都無關。證據是 release `formal-v1` 的 `gazebo_g0d_2060_w15.tar.gz`（SHA-256 `56f4c4aa7ad97eb511ee28f8e5a16a4eee3bb3fd37194bf609f2932ab017729f`）。
+  - 指令上限 ω = 1.5（PR #107 的審查建議）：原地轉（v = 0）是 1.4963，v = 0.1 時是 1.4948，也就是 0.997–0.998 倍。舊模型原地轉是 1.6763（1.118 倍）。整回合的平均包含起步加速，所以略低於指令。倍率和 ω、v 都無關。證據是 release `formal-v1` 的 `gazebo_g0d_2060_w15.tar.gz`（SHA-256 `56f4c4aa7ad97eb511ee28f8e5a16a4eee3bb3fd37194bf609f2932ab017729f`）。
   - 「內側邊緣接觸」是 Gazebo 預設 physics engine 的行為（世界檔沒有指定 engine），不是 SDF 本身保證的。升級 Gazebo 或 physics engine 之後要重量倍率。
 
 **G0d 世界的 G1 範圍**（2026-11-11，2060）
@@ -225,5 +225,5 @@ G0c 之後，Gazebo 的目標區對比只有 2D 的 0.89–0.91（上面「修�
 ## 限制
 - 量測只用了一個 actor、一種情境（curved normal）。G0c 只在 2060 上量；G0e 在 4070 上量，舊的核在兩台主機上的結果一致。渲染結果不依賴 actor。
 - 2D 是 2.5D ray cast，用高斯 subray 近似小眼的接受角；Gazebo 是真正的相機渲染，再用 HexEye 取樣。G0e 之後兩邊用同一組子射線，但相機是對像素做內插，所以 MAD 仍然不會是 0（約 0.003–0.004）。
-- **探針只適用沒有 corruption 的情境**：2D 端是原始的 ray cast，沒有套用 `corruption_at`。所以 occlusion 的全黑期間，Gazebo 是全黑、2D 不是；全黑的幀相關會是 NaN，整眼會被判成未通過。這次只量 curved normal，不影響結論；要量其他情境，得先把 corruption 套到 2D 端。（cweiting 在 PR #102 的建議）
+- **探針只適用沒有 corruption 的情境**：2D 端是原始的 ray cast，沒有套用 `corruption_at`。所以 occlusion 的全黑期間，Gazebo 是全黑、2D 不是；全黑的幀相關會是 NaN，整眼會被判成未通過。這次只量 curved normal，不影響結論；要量其他情境，得先把 corruption 套到 2D 端。（PR #102 的審查建議）
 - 碰撞判斷：G0d 讓模型外緣不超過判定半徑，撞牆在正面和斜角都會記到（上一節）。但判定仍是用幾何計算，沒有接 Gazebo 的 contact sensor。目標是用運動學方式移動的，和 agent 的接觸沒有另外量。
